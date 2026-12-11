@@ -19,19 +19,69 @@ jobs:
         with:
           submodules: true
           lfs: false
+
+      # ── Quality gates ──────────────────────────────────────────────────────
+      # Nothing was checked before deploying. Lint had been broken outright for
+      # some time (eslint 9.39 crashed against typescript-eslint 8.11 on the
+      # first file it touched) and typecheck had never run in CI at all, which
+      # is how 55 type errors accumulated unnoticed.
+      #
+      # These run BEFORE the deploy step, so a failure means nothing ships.
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20.x"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # `npm ci`, not `npm install`. install is free to resolve a newer
+      # matching version than the lockfile records, so two runs of the same
+      # commit could build against different dependency trees — which makes a
+      # green CI run no evidence about what actually deployed. ci installs the
+      # lockfile exactly and fails if package.json and the lock disagree.
+      - name: Install dependencies
+        working-directory: ./frontend
+        run: npm ci
+
+      # Fails on ERRORS only; ~840 warnings are existing debt and are not a
+      # reason to block a deploy. See frontend/eslint.config.js for how that
+      # line is drawn and why.
+      - name: Lint
+        working-directory: ./frontend
+        run: npm run lint
+
+      # A ratchet: passes at the current baseline, fails if the count moves in
+      # either direction. See frontend/scripts/typecheck-baseline.mjs.
+      - name: Typecheck
+        working-directory: ./frontend
+        run: npm run typecheck:ci
+
       - name: Build And Deploy
         id: builddeploy
         uses: Azure/static-web-apps-deploy@v1
         with:
           azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN_GRAY_RIVER_07537C70F }}
-          repo_token: ${{ secrets.GITHUB_TOKEN }} # Used for Github integrations (i.e. PR comments)
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
           action: "upload"
-          ###### Repository/Build Configurations - These values can be configured to match your app requirements. ######
-          # For more information regarding Static Web App workflow configurations, please visit: https://aka.ms/swaworkflowconfig
-          app_location: "./frontend" # App source code path
-          api_location: "" # Api source code path - optional
-          output_location: "build" # Built app content directory - optional
-          ###### End of Repository/Build Configurations ######
+          app_location: "./frontend"
+          api_location: ""
+          output_location: "dist"
+        env:
+          VITE_API_URL: https://tokunbackend-a4fwehdgcghrawfy.centralindia-01.azurewebsites.net
+          VITE_DEFAULT_MODEL: gpt-4o-mini
+          # Must be the key_id whose SECRET the backend holds. An order created
+          # under one Razorpay account cannot be paid from checkout opened under
+          # another — Razorpay answers the preferences call with 401. This was
+          # still the old key after the backend moved to the new pair.
+          #
+          # key_id is public (it ships to the browser), so this is not hidden for
+          # secrecy — it lives in a repo secret so switching test↔live is a
+          # settings change rather than a commit, and so the pair can never drift
+          # apart in the way described above without someone editing Razorpay
+          # config in one place. Set VITE_RAZORPAY_KEY_ID in the repo's Actions
+          # secrets to the key_id matching the backend's RAZORPAY_KEY_SECRET.
+          VITE_RAZORPAY_KEY_ID: ${{ secrets.VITE_RAZORPAY_KEY_ID }}
+          VITE_OPENAI_API_KEY: backend-handled
 
   close_pull_request_job:
     if: github.event_name == 'pull_request' && github.event.action == 'closed'
