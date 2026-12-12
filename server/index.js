@@ -652,6 +652,7 @@ const envOrigins = String(process.env.FRONTEND_URL || "")
 const allowedOrigins = [
   "http://localhost:5173",
   "https://gray-pebble-06934421e.6.azurestaticapps.net",
+  "https://gray-river-07537c70f.8.azurestaticapps.net",
   // The live custom domain, both forms. Hardcoded alongside the Azure hostname
   // above so the site keeps working even if FRONTEND_URL is unset on a fresh
   // environment; anything further should go in FRONTEND_URL rather than here.
