@@ -160,6 +160,9 @@ const ServiceOrderSchema = new mongoose.Schema(
     routeTransferStatus: { type: String, default: "" },
     routeTransferError: { type: String, default: "" },
     transferReleasedAt: { type: Date, default: null },
+    // See HireDeal.commissionReversedAt / transferMissingAlertedAt.
+    commissionReversedAt: { type: Date, default: null },
+    transferMissingAlertedAt: { type: Date, default: null },
 
     // Razorpay holds a transfer for at most 90 days from the payment. After
     // this instant the escrow is no longer something we can rely on, so the

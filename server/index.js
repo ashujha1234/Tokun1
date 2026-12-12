@@ -2145,10 +2145,13 @@ app.use("/api/admin/freelancers", adminFreelancersRouter);
 app.use("/api/admin-message", adminMessageRoutes);
 
 // ✅ Memory routes (SmartGen memory system)
-app.use("/api/memory", memoryRoutes);
+app.use("/api/memory", requireAuth, memoryRoutes);
 
-app.get("/", (req, res) => {
-  res.sendFile(path.join(__dirname, "sample.html"));
+/* The API root. This used to serve sample.html — a Razorpay test-checkout
+   page carrying a test key, old backend hostnames and a JWT signed with the
+   live secret, which anyone could take offline to brute-force the secret. */
+app.get("/", (_req, res) => {
+  res.json({ ok: true, service: "tokun-api" });
 });
 
 /* ===============================
@@ -2473,7 +2476,7 @@ io.use(async (socket, next) => {
   }
 
   try {
-    const payload = jwt.verify(String(token), process.env.JWT_SECRET);
+    const payload = jwt.verify(String(token), process.env.JWT_SECRET, { algorithms: ["HS256"] });
 
     if (payload.type === "admin") {
       const admin = await AdminUser.findById(payload.sub).select("email isActive").lean();
@@ -2853,8 +2856,17 @@ io.on("connection", (socket) => {
      name would appear against every edit. Anonymous joins still work (userId
      stays null): collab is share-a-link and not everyone in a session is signed
      in, which peersOf already accounts for. */
-  socket.on("join-session", async ({ sessionId }) => {
+  /* Collab handlers take sessionId straight from the client, and anonymous
+     sockets are allowed. An object such as { $ne: null } became the room
+     "[object Object]" (so the rooms.has checks passed) and a Mongo operator in
+     findOne/deleteOne — enough to read, overwrite or delete other people's
+     sessions. Only a plain short id string gets through. */
+  const cleanSessionId = (raw) =>
+    typeof raw === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : null;
+
+  socket.on("join-session", async (payload) => {
     try {
+      const sessionId = cleanSessionId(payload?.sessionId);
       if (!sessionId) return;
 
       socket.join(String(sessionId));
@@ -2916,7 +2928,9 @@ io.on("connection", (socket) => {
      charged to whoever ran it. */
   /* userId/name dropped from the payload — attribution comes from the
      handshake, and only sockets actually in the room may relay into it. */
-  socket.on("prompt-optimized", ({ sessionId, result }) => {
+  socket.on("prompt-optimized", (payload) => {
+    const sessionId = cleanSessionId(payload?.sessionId);
+    const result = payload?.result;
     if (!sessionId || !result) return;
     if (!socket.rooms.has(String(sessionId))) return;
     socket.to(String(sessionId)).emit("prompt-optimized", {
@@ -2927,9 +2941,11 @@ io.on("connection", (socket) => {
     });
   });
 
-  socket.on("prompt-change", async ({ sessionId, text }) => {
+  socket.on("prompt-change", async (payload) => {
     try {
-      if (!sessionId) return;
+      const sessionId = cleanSessionId(payload?.sessionId);
+      const text = payload?.text;
+      if (!sessionId || typeof text !== "string" || text.length > 100000) return;
       /* Must already be in the room. Without this any socket could rewrite any
          session's text by naming its id — and $inc means it would also win the
          revision race against the people actually in it. */
@@ -2972,7 +2988,8 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("leave-session", ({ sessionId }) => {
+  socket.on("leave-session", (payload) => {
+    const sessionId = cleanSessionId(payload?.sessionId);
     if (!sessionId) return;
 
     socket.leave(String(sessionId));
@@ -2984,8 +3001,9 @@ io.on("connection", (socket) => {
     broadcastPeers(sessionId);
   });
 
-  socket.on("end-session", async ({ sessionId }) => {
+  socket.on("end-session", async (payload) => {
     try {
+      const sessionId = cleanSessionId(payload?.sessionId);
       if (!sessionId) return;
       /* End Session deletes the row for everyone, so it has to come from
          someone who is in the session — not from anyone who knows its id. */
@@ -3066,6 +3084,15 @@ if (!MONGO_URI) {
   process.exit(1);
 }
 
+/* Every user and admin token is signed with this. A short or guessable value
+   (it was a 21-character English phrase) can be brute-forced from any token
+   offline, and then anyone can sign in as anyone — so refuse to start rather
+   than run on one. Generate with: node -e "console.log(require('crypto').randomBytes(48).toString('hex'))" */
+if (String(process.env.JWT_SECRET || "").length < 32) {
+  console.error("❌ JWT_SECRET is missing or shorter than 32 characters — set a long random value");
+  process.exit(1);
+}
+
 /* The AdminConversation index cleanup that used to sit between connect() and
    listen() has moved to scripts/fix-admin-conversation-index.js. It dropped an
    index and ran a deleteMany on EVERY boot, which on App Service means on every
@@ -3097,6 +3124,15 @@ mongoose
     server.listen(PORT, () => {
       console.log(`Server listening on ${PORT}`);
     });
+
+    /* Categories and LLM providers exist only in the database, so a new or
+       replaced one starts without them and the marketplace, Become-a-Creator
+       and every Prompt Optimizer save break. Put back on every boot — writes
+       only what is missing. After listen and not awaited: a slow seed must not
+       hold up serving, and a failed one is logged, not fatal. */
+    require("./services/referenceData.service")
+      .ensureReferenceData()
+      .catch((err) => console.error("[referenceData] seed failed:", err?.message || err));
   })
   .catch((err) => {
     console.error("❌ MongoDB connection failed:", err);

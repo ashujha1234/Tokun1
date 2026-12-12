@@ -168,3 +168,27 @@ exports.alertProductReported = async ({ productTitle, productId, reporterName, r
     footerNote:
       "The seller has been emailed that a report was filed. If the product is still listed, it stays on sale until someone acts on this.",
   });
+
+/** A release was refused because the order has no Route transfer on record.
+    Money only moves through Razorpay Route, so there is nothing safe to
+    release until the transfer id is known — crediting the internal wallet
+    instead would pay the seller twice once the hold settles. */
+exports.alertEscrowTransferMissing = async ({ orderTitle, orderId, orderKind, amount }) =>
+  sendAdminAlert({
+    subject: `Release blocked, no Route transfer — "${orderTitle || formatOrderId(orderId)}"`,
+    heading: "A payout is waiting on a missing transfer",
+    accent: ACCENT.danger,
+    introHtml: `<strong style="color:#fff">${escapeHtml(
+      orderTitle || formatOrderId(orderId) || "An order"
+    )}</strong> is due for release, but no Razorpay Route transfer is recorded on it, so nothing was released. Find the transfer for this payment in the Razorpay dashboard and release or refund it from there.`,
+    rows: [
+      { label: "Order", value: orderTitle || formatOrderId(orderId) || "—" },
+      orderIdRow(orderId),
+      { label: "Type", value: orderKind === "service" ? "Service booking" : "Hire deal" },
+      { label: amount ? "Seller share" : "", value: amount ? rupees(amount) : "", emphasis: true },
+    ],
+    adminPath: "/admin/escrow",
+    ctaLabel: "Open escrow",
+    footerNote:
+      "The hourly release will keep skipping this order until a transfer id is recorded on it. You are emailed once per order.",
+  });

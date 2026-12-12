@@ -15,6 +15,7 @@ const {
   releaseServiceEscrowToSeller,
   ServiceEscrowAlreadyReleasedError,
 } = require("../services/serviceEscrowRelease.service");
+const { resumeStuckReleases } = require("../services/releaseRecovery.service");
 
 // Same window as cron/autoReleaseEscrow.js and routes/hire.routes.js, read from
 // the one place rather than repeated — see config/engagementRules.js.
@@ -140,6 +141,16 @@ cron.schedule("0 * * * *", async () => {
   let failed = 0;
   try {
     await warnBeforeAutoRelease();
+
+    // Releases a restart interrupted after their claim — see releaseRecovery.service.js.
+    const recovery = await resumeStuckReleases({
+      model: ServiceOrder,
+      sellerAmountField: "sellerAmount",
+      releasedStatuses: ["RELEASED_TO_SELLER", "AUTO_RELEASED"],
+      label: "service order",
+    });
+    if (recovery.found) console.log("[ServiceAutoRelease] recovery:", recovery);
+
     const cutoff = new Date(Date.now() - AUTO_RELEASE_HOURS * 60 * 60 * 1000);
 
     // `status: "WORK_SUBMITTED"` is doing the load-bearing work here: a

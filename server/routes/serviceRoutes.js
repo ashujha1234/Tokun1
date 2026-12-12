@@ -192,7 +192,7 @@ const {
 } = require("../services/serviceEscrowRelease.service");
 const { actorFromReq } = require("../utils/activityLogger");
 // Accepts camelCase / snake_case / bare Razorpay callback field names.
-const { readPaymentFields } = require("../utils/paymentIntegrity");
+const { readPaymentFields, verifySignature, fetchOrder } = require("../utils/paymentIntegrity");
 const router = express.Router();
 
 // ─── Work file upload setup (mirrors hire.routes.js's hire-work dir) ───
@@ -1283,32 +1283,64 @@ router.post("/orders/:orderId/verify-payment", requireAuth, blockIfSuspended, as
       return res.status(403).json({ success: false, error: "not_authorized" });
     }
 
-    if (order.paymentStatus === "PAID") {
-      return res.status(400).json({ success: false, error: "already_paid" });
+    /* Bound to THIS booking's order — see the matching note in hire.routes.js
+       verify-payment. A valid signature on some other order used to fund it. */
+    if (!order.razorpayOrderId || String(razorpay_order_id || "") !== String(order.razorpayOrderId)) {
+      return res.status(400).json({ success: false, error: "payment_order_mismatch" });
     }
 
-    const expectedSignature = crypto
-      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-      .digest("hex");
-
-    if (expectedSignature !== razorpay_signature) {
+    try {
+      verifySignature({
+        razorpayOrderId: razorpay_order_id,
+        razorpayPaymentId: razorpay_payment_id,
+        razorpaySignature: razorpay_signature,
+      });
+    } catch {
       return res.status(400).json({ success: false, error: "invalid_payment_signature" });
     }
 
-    order.razorpayOrderId = razorpay_order_id;
+    const rzpOrder = await fetchOrder(razorpay_order_id);
+    if (
+      String(rzpOrder?.status) !== "paid" ||
+      String(rzpOrder?.notes?.kind || "") !== "SERVICE_ORDER" ||
+      String(rzpOrder?.notes?.orderId || "") !== String(order._id) ||
+      Number(rzpOrder?.amount_paid || 0) !== Math.round(Number(order.totalPayable) * 100)
+    ) {
+      return res.status(400).json({ success: false, error: "payment_not_verified" });
+    }
+
+    /* One verification per booking, claimed on the signature field. This used
+       to return early on paymentStatus PAID — but the payment.captured webhook
+       sets PAID first and leaves out the transfer id, escrow expiry and
+       delivery date, so a booking the webhook won could never be released. */
+    const claim = await ServiceOrder.updateOne(
+      { _id: order._id, razorpaySignature: { $in: [null, ""] } },
+      { $set: { razorpaySignature: razorpay_signature } }
+    );
+    if (claim.modifiedCount === 0) {
+      return res.status(400).json({ success: false, error: "already_paid" });
+    }
+
+    const paidByWebhook = order.paymentStatus === "PAID";
+
     order.razorpayPaymentId = razorpay_payment_id;
     order.razorpaySignature = razorpay_signature;
-    order.paymentStatus = "PAID";
-    order.fundsStatus = "HELD_BY_TOKUN";
-    order.status = "FUNDED";
-    order.paidAt = new Date();
+    if (!paidByWebhook) {
+      order.paymentStatus = "PAID";
+      order.fundsStatus = "HELD_BY_TOKUN";
+      order.status = "FUNDED";
+      order.paidAt = new Date();
+    }
     // Razorpay won't hold the transfer past this, so every decision about this
     // money has to happen before it.
-    order.escrowExpiresAt = escrowExpiryFrom(order.paidAt);
+    if (!order.escrowExpiresAt) {
+      order.escrowExpiresAt = escrowExpiryFrom(order.paidAt || new Date());
+    }
     // The buyer has now paid, so the delivery promise on the listing becomes a
     // real date. Null when the listing named no number of days.
-    order.deliveryDueAt = deliveryDueFrom(order.paidAt, order.deliveryDays);
+    if (!order.deliveryDueAt) {
+      order.deliveryDueAt = deliveryDueFrom(order.paidAt || new Date(), order.deliveryDays);
+    }
 
     // The transfer was attached to the Razorpay order, so it exists by now —
     // but its id is only knowable by asking. Without it we'd have no handle to
@@ -1323,7 +1355,7 @@ router.post("/orders/:orderId/verify-payment", requireAuth, blockIfSuspended, as
       const transferId = order.routeLinkedAccountId
         ? transfersByAccount.get(String(order.routeLinkedAccountId))
         : [...transfersByAccount.values()][0];
-      if (transferId) {
+      if (transferId && !order.routeTransferId) {
         order.routeTransferId = transferId;
         order.routeTransferStatus = "on_hold";
         // What the hold carries — bookings funded before this hold sellerAmount.

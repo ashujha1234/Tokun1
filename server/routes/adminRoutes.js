@@ -136,7 +136,7 @@ const signChallenge = (admin) =>
 
 const readChallenge = (token) => {
   try {
-    const payload = jwt.verify(String(token || ""), CHALLENGE_SECRET());
+    const payload = jwt.verify(String(token || ""), CHALLENGE_SECRET(), { algorithms: ["HS256"] });
     // A full admin token must not be usable here — it would turn step 2 into a
     // way to mint fresh sessions from an old one, forever.
     return payload?.type === "admin_otp" ? payload : null;

@@ -8,10 +8,10 @@
 
 const ServiceOrder = require("../models/ServiceOrder");
 const User = require("../models/User");
-const Wallet = require("../models/Wallet");
 const PlatformWallet = require("../models/PlatformWallet");
 const { releaseTransfer } = require("../utils/routeEscrow");
 const { reverseTransfer } = require("../utils/routePayouts");
+const { alertEscrowTransferMissing } = require("./adminAlertEmail.service");
 const { logActivity, SYSTEM_ACTOR } = require("../utils/activityLogger");
 
 class ServiceEscrowAlreadyReleasedError extends Error {
@@ -58,38 +58,44 @@ async function releaseServiceEscrowToSeller(orderId, releasedBy, actor = null) {
     // telling Razorpay to let it go — it then settles to the seller's linked
     // account on that account's own schedule.
     //
-    // Orders funded before Route escrow shipped have no transfer to release;
-    // their money genuinely is sitting in the Wallet ledger, so they keep
-    // settling the old way. New orders never take this branch.
-    let wallet = null;
-
-    if (order.routeTransferId) {
-      /* Commission out of the hold first — see the matching note in
-         escrowRelease.service.js. The hold carries the whole payment now so
-         that a dispute can pay the seller all of it; on a clean completion
-         Tokun's cut has to be reversed back out before the rest is released.
-         0 on bookings funded before that change, where it was never held. */
-      const held = Number(order.routeHeldAmount || 0);
-      const commission = Number(order.platformFee || 0) + Number(order.clientFee || 0);
-      const toReverse = +Math.min(commission, Math.max(0, held - Number(order.sellerAmount || 0))).toFixed(2);
-
-      if (toReverse > 0) {
-        await reverseTransfer(order.routeTransferId, toReverse);
+    // No transfer id: refuse rather than credit the internal Wallet, which
+    // paid the seller twice once the hold settled. See the matching note in
+    // escrowRelease.service.js.
+    if (!order.routeTransferId) {
+      if (!order.transferMissingAlertedAt) {
+        await ServiceOrder.updateOne({ _id: order._id }, { $set: { transferMissingAlertedAt: now } });
+        alertEscrowTransferMissing({
+          orderTitle: order.serviceTitle,
+          orderId: order._id,
+          orderKind: "service",
+          amount: Number(order.sellerAmount || 0),
+        }).catch((e) => console.error("alertEscrowTransferMissing failed (service):", e));
       }
-
-      await releaseTransfer(order.routeTransferId);
-      await ServiceOrder.updateOne(
-        { _id: order._id },
-        { $set: { routeTransferStatus: "released", transferReleasedAt: now, routeTransferError: "" } }
-      );
-      order.routeTransferStatus = "released";
-      order.transferReleasedAt = now;
-    } else {
-      wallet = await Wallet.creditServiceSale(order.sellerId, order.sellerAmount, {
-        orderId: order._id,
-        serviceTitle: order.serviceTitle,
-      });
+      throw new Error("route_transfer_missing");
     }
+
+    /* Commission out of the hold first — see the matching note in
+       escrowRelease.service.js. The hold carries the whole payment now so
+       that a dispute can pay the seller all of it; on a clean completion
+       Tokun's cut has to be reversed back out before the rest is released.
+       0 on bookings funded before that change, where it was never held. */
+    const held = Number(order.routeHeldAmount || 0);
+    const commission = Number(order.platformFee || 0) + Number(order.clientFee || 0);
+    const toReverse = +Math.min(commission, Math.max(0, held - Number(order.sellerAmount || 0))).toFixed(2);
+
+    // Once only — a failed release is retried by the cron. See escrowRelease.service.js.
+    if (toReverse > 0 && !order.commissionReversedAt) {
+      await reverseTransfer(order.routeTransferId, toReverse);
+      await ServiceOrder.updateOne({ _id: order._id }, { $set: { commissionReversedAt: new Date() } });
+    }
+
+    await releaseTransfer(order.routeTransferId);
+    await ServiceOrder.updateOne(
+      { _id: order._id },
+      { $set: { routeTransferStatus: "released", transferReleasedAt: now, routeTransferError: "" } }
+    );
+    order.routeTransferStatus = "released";
+    order.transferReleasedAt = now;
 
     try {
       // Tokun's earnings: seller commission + buyer platform fee, both net of
@@ -139,7 +145,7 @@ async function releaseServiceEscrowToSeller(orderId, releasedBy, actor = null) {
       },
     });
 
-    return { order, wallet };
+    return { order, wallet: null };
   } catch (err) {
     // The release itself failed after we already claimed the order — revert the
     // claim so it's retryable instead of leaving it stuck "released" with no

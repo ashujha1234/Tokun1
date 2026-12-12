@@ -459,6 +459,20 @@ const HireDealSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // Set once Tokun's commission has been reversed out of the hold. A release
+    // that fails after the reversal is retried by the cron, and without this
+    // every retry would reverse the commission again out of the freelancer's
+    // share.
+    commissionReversedAt: {
+      type: Date,
+      default: null,
+    },
+    // Set when release was refused because routeTransferId was missing, so the
+    // hourly cron alerts the admins once rather than every hour.
+    transferMissingAlertedAt: {
+      type: Date,
+      default: null,
+    },
 
     // Razorpay holds a transfer for at most 90 days from the payment. After
     // this instant the escrow is no longer something we can rely on, so the

@@ -10,6 +10,7 @@ const Message = require("../models/Message");
 const { sendEscrowReleasedEmail } = require("../services/creatorEmail.service");
 const { sendAutoReleaseApproachingEmail } = require("../services/buyerEmail.service");          // adjust path
 const { releaseEscrowToFreelancer, EscrowAlreadyReleasedError } = require("../services/escrowRelease.service");
+const { resumeStuckReleases } = require("../services/releaseRecovery.service");
 
 // Was written out here as a literal. It is the same window three other files
 // depend on, so it now comes from the one place — see config/engagementRules.js.
@@ -147,6 +148,16 @@ cron.schedule("0 * * * *", async () => {
   let failed = 0;
   try {
     await warnBeforeAutoRelease();
+
+    // Releases a restart interrupted after their claim — see releaseRecovery.service.js.
+    const recovery = await resumeStuckReleases({
+      model: HireDeal,
+      sellerAmountField: "freelancerAmount",
+      releasedStatuses: ["RELEASED_TO_FREELANCER", "AUTO_RELEASED"],
+      label: "hire deal",
+    });
+    if (recovery.found) console.log("[AutoRelease] recovery:", recovery);
+
     const cutoff = new Date(Date.now() - AUTO_RELEASE_HOURS * 60 * 60 * 1000);
 
     // `status: "WORK_SUBMITTED"` is doing the load-bearing work here: a

@@ -273,89 +273,90 @@ async function dropLegacyNameIndex() {
 }
 
 /**
+ * Puts every default category in place, in both trees. Idempotent.
+ *
+ * Runs on every boot (services/referenceData.service.js) as well as from
+ * POST /seed-defaults below, so a fresh or replaced database gets the
+ * taxonomy back without anyone remembering to seed it — the marketplace, the
+ * Sell modal and Become-a-Creator all render empty without it.
+ *
+ * Reads what exists in one query per tree and writes only what is missing, so
+ * a boot against a complete database costs two finds, not hundreds of upserts.
+ * Upserts, never deletes, never renames: a category added by hand stays, and a
+ * default someone deleted comes back on the next boot.
+ *
+ * @returns {Promise<{created: number, backfilledKind: number, promptSubCategories: number, serviceSubCategories: number}>}
+ */
+async function seedDefaultCategories() {
+  await dropLegacyNameIndex();
+
+  /* ── backfill `kind` on rows that predate the field ──
+     Mongoose defaults apply to NEW documents only, so every category created
+     before `kind` existed has no such field — and a filter of {kind:"prompt"}
+     matches none of them. Every pre-existing row is a prompt category. */
+  const backfill = await Category.updateMany({ kind: { $exists: false } }, { $set: { kind: "prompt" } });
+
+  let created = 0;
+  const subCounts = { prompt: 0, service: 0 };
+
+  for (const [kind, tree] of [
+    ["prompt", DEFAULT_CATEGORIES],
+    ["service", SERVICE_CATEGORIES],
+  ]) {
+    const rows = await Category.find({ kind }).select("_id name parent").lean();
+    const tops = new Map(rows.filter((r) => !r.parent).map((r) => [r.name, r._id]));
+    const children = new Set(rows.filter((r) => r.parent).map((r) => `${r.parent}|${r.name}`));
+
+    for (const { name, children: childNames } of tree) {
+      let parentId = tops.get(name);
+      if (!parentId) {
+        const row = await Category.findOneAndUpdate(
+          { kind, parent: null, name },
+          { $setOnInsert: { name, kind, parent: null } },
+          { upsert: true, new: true }
+        ).select("_id");
+        parentId = row._id;
+        tops.set(name, parentId);
+        created += 1;
+      }
+
+      for (const childName of childNames || []) {
+        subCounts[kind] += 1;
+        if (children.has(`${parentId}|${childName}`)) continue;
+        await Category.updateOne(
+          { kind, parent: parentId, name: childName },
+          { $setOnInsert: { name: childName, kind, parent: parentId } },
+          { upsert: true }
+        );
+        created += 1;
+      }
+    }
+  }
+
+  /* A block here used to DELETE every child under a prompt category, from when
+     prompts were deliberately flat. Prompts now have their own two-level tree,
+     so that sweep would delete the sub-categories seeded above. Removed. */
+
+  // Every cached shape is stale once anything was written.
+  if (created || backfill.modifiedCount) invalidateCategories();
+
+  return {
+    created,
+    backfilledKind: backfill.modifiedCount || 0,
+    promptSubCategories: subCounts.prompt,
+    serviceSubCategories: subCounts.service,
+  };
+}
+
+/**
  * POST /api/category/seed-defaults
  *
- * Idempotent. Seeds both trees, each two levels deep, using upserts only —
- * re-running never duplicates a row, never overwrites a hand-edited name, and
- * (since the stray-child sweep was removed) never deletes anything.
+ * The same seed on demand, for an admin who wants it now rather than at the
+ * next boot.
  */
 router.post("/seed-defaults", requireAuth, requireAdmin, async (req, res) => {
   try {
-    await dropLegacyNameIndex();
-
-    /* ── backfill `kind` on rows that predate the field ──
-       Mongoose defaults apply to NEW documents only, so every category created
-       before `kind` existed has no such field — and a filter of {kind:"prompt"}
-       matches none of them. Without this step the prompt dropdowns (upload,
-       marketplace, library, admin) all come back empty the moment the API
-       starts filtering by kind. Every pre-existing row is a prompt category. */
-    const backfill = await Category.updateMany(
-      { kind: { $exists: false } },
-      { $set: { kind: "prompt" } }
-    );
-
-    /* ── prompt tree ──
-       Two levels now. Upserts throughout, so re-running this never duplicates a
-       row and never overwrites a category someone renamed or edited by hand. */
-    let promptSubCount = 0;
-    for (const { name, children } of DEFAULT_CATEGORIES) {
-      await Category.updateOne(
-        { kind: "prompt", parent: null, name },
-        { $setOnInsert: { name, kind: "prompt", parent: null } },
-        { upsert: true }
-      );
-
-      const parentRow = await Category.findOne({ kind: "prompt", parent: null, name }).select("_id");
-      if (!parentRow) continue;
-
-      for (const childName of children || []) {
-        await Category.updateOne(
-          { kind: "prompt", parent: parentRow._id, name: childName },
-          { $setOnInsert: { name: childName, kind: "prompt", parent: parentRow._id } },
-          { upsert: true }
-        );
-        promptSubCount += 1;
-      }
-    }
-
-    /* ── service tree ── */
-    let serviceSubCount = 0;
-    for (const { name, children } of SERVICE_CATEGORIES) {
-      await Category.updateOne(
-        { kind: "service", parent: null, name },
-        { $setOnInsert: { name, kind: "service", parent: null } },
-        { upsert: true }
-      );
-
-      const parentRow = await Category.findOne({ kind: "service", parent: null, name }).select("_id");
-      if (!parentRow) continue;
-
-      for (const childName of children) {
-        await Category.updateOne(
-          { kind: "service", parent: parentRow._id, name: childName },
-          { $setOnInsert: { name: childName, kind: "service", parent: parentRow._id } },
-          { upsert: true }
-        );
-        serviceSubCount += 1;
-      }
-    }
-
-    /* A block here used to DELETE every child under a prompt category.
-       It was written when prompts were deliberately flat — an earlier seed had
-       put service-shaped children ("Web Development" under Coding) into the
-       prompt tree by mistake, and this swept them out on every run.
-
-       Prompts now have their own two-level tree on purpose, so that sweep would
-       delete the sub-categories seeded thirty lines above it — the whole feature
-       would appear to do nothing, which is exactly why the prompt tree had zero
-       children in the database. Removed rather than narrowed: there is no longer
-       any such thing as a stray child of a prompt category. */
-
-    /* Before the read-back, not after: this endpoint has just rewritten both
-       trees wholesale, so every cached shape is stale from here on. Invalidating
-       first also means the two queries below repopulate nothing — they run
-       uncached and the next real request refills from the new state. */
-    invalidateCategories();
+    const result = await seedDefaultCategories();
 
     const [promptCategories, serviceCategories] = await Promise.all([
       Category.find({ kind: "prompt", parent: null }).sort({ name: 1 }),
@@ -367,11 +368,12 @@ router.post("/seed-defaults", requireAuth, requireAdmin, async (req, res) => {
       // `categories` keeps its old meaning (the prompt list) so anything that
       // called this endpoint before still reads the same field.
       categories: promptCategories,
-      backfilledKind: backfill.modifiedCount || 0,
+      backfilledKind: result.backfilledKind,
+      created: result.created,
       promptCategories: promptCategories.length,
       serviceCategories: serviceCategories.length,
-      serviceSubCategories: serviceSubCount,
-      promptSubCategories: promptSubCount,
+      serviceSubCategories: result.serviceSubCategories,
+      promptSubCategories: result.promptSubCategories,
     });
   } catch (err) {
     console.error(err);
@@ -380,3 +382,4 @@ router.post("/seed-defaults", requireAuth, requireAdmin, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.seedDefaultCategories = seedDefaultCategories;

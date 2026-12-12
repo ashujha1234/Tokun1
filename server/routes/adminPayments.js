@@ -43,6 +43,17 @@ router.use(requireAuth, requireAdmin);
 /** Paise → rupees. Razorpay speaks paise everywhere. */
 const r = (paise) => +(Number(paise || 0) / 100).toFixed(2);
 
+/* The Razorpay account is shared with another project, so its payment and
+   transfer lists carry that project's money too. Every Tokun order is created
+   with notes.project = "Tokun" (billing, prompt, cart, wallet, hire, service),
+   and Razorpay copies an order's notes onto its payment — so that tag is what
+   decides what this screen shows. */
+const isTokunPayment = (p) => p?.notes?.project === "Tokun";
+
+// Escrow transfers carry their own kind; prompt-sale transfers carry no notes
+// and are matched through their source payment instead.
+const TOKUN_TRANSFER_KINDS = new Set(["HIRE_ESCROW", "SERVICE_ORDER"]);
+
 /**
  * Pulls every payment in the window.
  *
@@ -95,7 +106,8 @@ router.get("/", async (req, res) => {
     const to = Math.floor(Date.now() / 1000);
     const from = to - days * 86400;
 
-    const { payments, truncated } = await fetchPayments(from, to);
+    const { payments: allPayments, truncated } = await fetchPayments(from, to);
+    const payments = allPayments.filter(isTokunPayment);
 
     /* Only captured payments count as money in. `authorized` has been
        ring-fenced on the customer's card but not taken, and `failed` never
@@ -408,12 +420,20 @@ router.get("/payouts", async (req, res) => {
     const to = Math.floor(Date.now() / 1000);
     const from = to - days * 86400;
 
-    const [{ transfers, truncated }, paymentsResult] = await Promise.all([
+    /* The payments list is required now, not best-effort: it is how a transfer
+       is recognised as Tokun's (see isTokunPayment). Showing unfiltered
+       transfers because it failed would put another project's payouts back on
+       this screen. */
+    const [{ transfers: allTransfers, truncated }, paymentsResult] = await Promise.all([
       fetchTransfers(from, to),
-      /* Refunds come from the payments list, and it must not be able to sink
-         the payout figures — those are the point of the page. */
-      fetchPayments(from, to).catch(() => null),
+      fetchPayments(from, to),
     ]);
+
+    const tokunPayments = (paymentsResult.payments || []).filter(isTokunPayment);
+    const tokunPaymentIds = new Set(tokunPayments.map((p) => p.id));
+    const transfers = allTransfers.filter(
+      (t) => tokunPaymentIds.has(t.source) || TOKUN_TRANSFER_KINDS.has(t.notes?.kind)
+    );
 
     // `failed` transfers never moved money; counting them would overstate what
     // sellers received.
@@ -452,16 +472,12 @@ router.get("/payouts", async (req, res) => {
       .sort((a, b) => a.day.localeCompare(b.day))
       .map((row) => ({ ...row, paidOut: r(row.paidOut), reversed: r(row.reversed) }));
 
-    let refundedToClients = 0;
-    let refundsAvailable = false;
-    if (paymentsResult) {
-      refundedToClients = r(
-        (paymentsResult.payments || [])
-          .filter((p) => p.status === "captured")
-          .reduce((s, p) => s + Number(p.amount_refunded || 0), 0)
-      );
-      refundsAvailable = true;
-    }
+    const refundedToClients = r(
+      tokunPayments
+        .filter((p) => p.status === "captured")
+        .reduce((s, p) => s + Number(p.amount_refunded || 0), 0)
+    );
+    const refundsAvailable = true;
 
     return res.json({
       success: true,

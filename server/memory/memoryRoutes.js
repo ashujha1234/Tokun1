@@ -18,15 +18,11 @@ const router = express.Router();
 const { ProjectMemory, PreferenceMemory, LongTermMemory } = require("./models");
 
 function getUserId(req) {
-  // Matches the getUserId() helper in server/index.js â req.user is set by
-  // the same requireAuth middleware this router is mounted behind.
-  return (
-    req.user?.id ||
-    (req.user?._id && req.user._id.toString ? req.user._id.toString() : req.user?._id) ||
-    req.body?.userId ||
-    req.query?.userId ||
-    null
-  );
+  // Only ever the logged-in user (requireAuth runs at the mount in index.js).
+  // This used to fall back to req.body.userId / req.query.userId, which let
+  // anyone read or wipe any user's memory — and, with ?userId[$ne]=x, everyone's.
+  const id = req.user?.id || req.user?._id;
+  return id ? String(id) : null;
 }
 
 // GET /api/memory  -> everything SmartGen remembers about this user

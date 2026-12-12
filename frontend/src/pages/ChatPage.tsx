@@ -4271,7 +4271,7 @@ function MessageTicks({
     <span
       title={label}
       aria-label={label}
-      className={`inline-flex items-center ${state === "read" ? "text-sky-400" : "text-zinc-500"}`}
+      className={`inline-flex items-center ${state === "read" ? "text-sky-400" : "text-white/35"}`}
     >
       <Check size={13} strokeWidth={3} />
       {state !== "sent" && <Check size={13} strokeWidth={3} className="-ml-[7px]" />}
@@ -4307,11 +4307,11 @@ function UserAvatar({
 
   return (
     <div className={`relative ${sizeClass} shrink-0 overflow-visible rounded-full`}>
-      <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#222]">
+      <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#1F1F26] ring-1 ring-white/10">
         <img loading="lazy" decoding="async" src={src} alt={user?.name || "User"} className="h-full w-full object-cover" onError={() => setSrc(fallbackAvatar)} />
       </div>
       {online && (
-        <span className="absolute bottom-[1px] right-[-1px] h-[11px] w-[11px] rounded-full border-[2px] border-[#151517] bg-[#19E66C] shadow-[0_0_0_1px_rgba(25,230,108,0.25)]" />
+        <span className="absolute bottom-0 right-0 h-[11px] w-[11px] rounded-full border-[2px] border-[#0E0E13] bg-[#22C55E]" />
       )}
     </div>
   );
@@ -4326,7 +4326,8 @@ function SendButton({ disabled, onClick }: { disabled: boolean; onClick: () => v
     <button
       onClick={onClick}
       disabled={disabled}
-      className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl disabled:cursor-not-allowed disabled:opacity-50"
+      aria-label="Send message"
+      className="grid h-11 w-11 shrink-0 place-items-center rounded-full shadow-[0_8px_24px_-8px_rgba(255,20,239,0.6)] transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
       style={{ background: GRADIENT }}
     >
       {!iconFailed && (
@@ -6757,8 +6758,8 @@ const startMeetCall = () => {
       <div className="relative z-20"><Header /></div>
 
       <main className="relative z-10 hidden md:flex min-h-[calc(100vh-80px)] items-center justify-center px-6 py-20">
-        <div className="w-full max-w-[560px] rounded-[32px] border border-white/10 bg-white/[0.06] px-8 py-10 text-center shadow-[0_30px_100px_rgba(0,0,0,0.45)] backdrop-blur-sm">
-          <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl" style={{ background: GRADIENT }}>
+        <div className="w-full max-w-[520px] rounded-[28px] border border-white/[0.08] bg-[#0E0E13]/80 px-8 py-12 text-center shadow-[0_30px_100px_rgba(0,0,0,0.5)] backdrop-blur-xl">
+          <div className="mx-auto mb-6 flex h-16 w-16 items-center justify-center rounded-2xl shadow-[0_12px_40px_-10px_rgba(255,20,239,0.6)]" style={{ background: GRADIENT }}>
             <FiSend className="text-[30px] text-white" />
           </div>
           <h1 className="text-[32px] font-semibold leading-[40px] text-white" style={{ fontFamily: "Plus Jakarta Sans, sans-serif" }}>Messages</h1>
@@ -6774,16 +6775,21 @@ const startMeetCall = () => {
       </main>
 
       {openChatPopup && (
-        <div className="fixed inset-0 z-[99999] flex items-start justify-center bg-black/45 px-0 sm:px-6 pb-0 sm:pb-5 pt-0 sm:pt-[60px] backdrop-blur-md">
-          <div className="relative h-[100dvh] sm:h-[calc(100vh-80px)] sm:min-h-[610px] w-full sm:w-[1240px] sm:max-w-[calc(100vw-48px)] overflow-hidden sm:rounded-[32px] bg-[#171717] shadow-[0_40px_120px_rgba(0,0,0,0.65)]">
+        <div className="fixed inset-0 z-[99999] flex items-start justify-center bg-black/60 px-0 sm:px-6 pb-0 sm:pb-5 pt-0 sm:pt-[60px] backdrop-blur-md">
+          <div className="relative h-[100dvh] sm:h-[calc(100vh-80px)] sm:min-h-[610px] w-full sm:w-[1240px] sm:max-w-[calc(100vw-48px)] overflow-hidden sm:rounded-[28px] bg-[#0E0E13] sm:border sm:border-white/[0.08] shadow-[0_40px_120px_rgba(0,0,0,0.7)]">
             <div className="flex h-full overflow-hidden">
 
               {/* ── SIDEBAR ── */}
-              <aside className={`${mobileView === "list" ? "flex" : "hidden"} sm:flex relative h-full w-full sm:w-[322px] shrink-0 flex-col bg-[#151517]`}>
-                <div className="absolute right-0 top-0 h-full w-px bg-white/10 hidden sm:block" />
-                <div className="px-5 sm:px-8 pt-6 sm:pt-8">
+              <aside className={`${mobileView === "list" ? "flex" : "hidden"} sm:flex relative h-full w-full sm:w-[340px] shrink-0 flex-col bg-[#0B0B0F]`}>
+                <div className="absolute right-0 top-0 h-full w-px bg-white/[0.07] hidden sm:block" />
+                <div className="px-4 sm:px-5 pt-5 sm:pt-6">
                   <div className="flex items-center justify-between text-white">
-                    <h2 className="text-[20px] sm:text-[24px] font-medium leading-[32px]" style={{ fontFamily: "Plus Jakarta Sans, sans-serif" }}>Messages</h2>
+                    <h2 className="flex items-center gap-2 text-[20px] sm:text-[22px] font-semibold leading-[32px] tracking-[-0.01em]" style={{ fontFamily: "Inter, sans-serif" }}>
+                      Messages
+                      {conversations.length > 0 && (
+                        <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-medium text-white/60">{conversations.length}</span>
+                      )}
+                    </h2>
                     <div className="flex items-center gap-3">
                       {/* The compose pen. It was a bare <img> — no button, no
                           handler — so it looked like "start a new message" and
@@ -6798,45 +6804,54 @@ const startMeetCall = () => {
                         onClick={() => navigate("/find-creators")}
                         title="Start a new conversation — find a creator to message"
                         aria-label="Start a new conversation"
-                        className="grid h-8 w-8 place-items-center rounded-full transition hover:bg-white/10"
+                        className="grid h-9 w-9 place-items-center rounded-full bg-white/[0.06] ring-1 ring-white/10 transition hover:bg-white/[0.12]"
                       >
-                        <img loading="lazy" decoding="async" src="/icons/pen.svg" alt="" className="h-[22px] w-[22px] object-contain" />
+                        <img loading="lazy" decoding="async" src="/icons/pen.svg" alt="" className="h-[18px] w-[18px] object-contain" />
                       </button>
-                      <button onClick={() => setOpenChatPopup(false)} className="sm:hidden grid h-8 w-8 place-items-center rounded-full bg-white/10 text-white"><X size={16} /></button>
+                      <button onClick={() => setOpenChatPopup(false)} aria-label="Close messages" className="sm:hidden grid h-9 w-9 place-items-center rounded-full bg-white/[0.06] ring-1 ring-white/10 text-white"><X size={16} /></button>
                     </div>
                   </div>
                   {/* This box had no value, no handler and no consumer — it
                       accepted typing and did nothing with it. It filters the list
                       below on the other person's name and on the last message,
                       which are the two things actually on a row. */}
-                  <div className="mt-5 sm:mt-7 flex h-[34px] items-center rounded-lg bg-white/85 px-4 text-zinc-900">
+                  <div className="mt-4 sm:mt-5 flex h-10 items-center gap-2.5 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3.5 text-white transition focus-within:border-fuchsia-400/40 focus-within:bg-white/[0.06]">
+                    <Search size={16} className="shrink-0 text-white/40" />
                     <input
                       value={chatSearch}
                       onChange={(e) => setChatSearch(e.target.value)}
-                      className="w-full bg-transparent text-sm outline-none placeholder:text-zinc-500"
-                      placeholder="Search chats..."
+                      className="w-full bg-transparent text-[13.5px] outline-none placeholder:text-white/35"
+                      placeholder="Search chats"
                     />
-                    {chatSearch ? (
+                    {chatSearch && (
                       <button
                         type="button"
                         onClick={() => setChatSearch("")}
                         aria-label="Clear search"
-                        className="shrink-0 text-zinc-500 hover:text-zinc-900"
+                        className="shrink-0 text-white/40 hover:text-white"
                       >
-                        <X size={16} />
+                        <X size={15} />
                       </button>
-                    ) : (
-                      <Search size={20} />
                     )}
                   </div>
                 </div>
-                <div className="mt-6 sm:mt-8 flex-1 overflow-y-auto">
+                <div className="mt-4 flex-1 overflow-y-auto px-2 sm:px-3 pb-3">
                   {loadingConversations ? (
-                    <p className="px-5 sm:px-8 text-sm text-white/40">Loading chats...</p>
+                    <div className="space-y-1 px-1">
+                      {[0, 1, 2, 3].map((i) => (
+                        <div key={i} className="flex items-center gap-3 rounded-xl px-3 py-3">
+                          <div className="h-12 w-12 shrink-0 animate-pulse rounded-full bg-white/[0.06]" />
+                          <div className="flex-1 space-y-2">
+                            <div className="h-3 w-1/2 animate-pulse rounded bg-white/[0.06]" />
+                            <div className="h-3 w-3/4 animate-pulse rounded bg-white/[0.04]" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   ) : conversations.length === 0 ? (
-                    <p className="px-5 sm:px-8 text-sm text-white/40">No conversations yet.</p>
+                    <p className="px-3 py-8 text-center text-[13px] text-white/40">No conversations yet.</p>
                   ) : visibleConversations.length === 0 ? (
-                    <p className="px-5 sm:px-8 text-sm text-white/40">
+                    <p className="px-3 py-8 text-center text-[13px] text-white/40">
                       No chats match "{chatSearch}".
                     </p>
                   ) : (
@@ -6845,8 +6860,8 @@ const startMeetCall = () => {
                       const lastText = getLastMessageText(c);
                       return (
                         <button key={c._id} onClick={() => { setActiveConvo(c); setShowProfile(false); setMobileView("chat"); }}
-                          className={`relative flex w-full gap-4 px-5 sm:px-8 py-4 sm:py-5 text-left transition ${active ? "bg-[#221b2e]" : "hover:bg-white/[0.03]"}`}>
-                          {active && <span className="absolute right-0 top-0 h-full w-[3px] bg-gradient-to-b from-fuchsia-500 to-blue-500" />}
+                          className={`relative mb-0.5 flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition ${active ? "bg-gradient-to-r from-fuchsia-500/[0.16] to-blue-500/[0.10] ring-1 ring-white/[0.08]" : "hover:bg-white/[0.04]"}`}>
+                          {active && <span className="absolute left-0 top-1/2 h-8 w-[3px] -translate-y-1/2 rounded-r-full bg-gradient-to-b from-fuchsia-500 to-blue-500" />}
                           <UserAvatar
                             user={c.otherUser}
                             size="lg"
@@ -6855,18 +6870,18 @@ const startMeetCall = () => {
                           <div className="min-w-0 flex-1">
                             <div className="flex items-start justify-between gap-3">
                               <p className="truncate text-[14px] font-semibold leading-[20px] text-white" style={{ fontFamily: "Inter, sans-serif" }}>{c.otherUser?.name || "Unknown User"}</p>
-                              <span className="shrink-0 text-[11px] leading-[16px] text-zinc-500" style={{ fontFamily: "Inter, sans-serif" }}>{formatTime(c.lastMessage?.createdAt || c.updatedAt) || "Now"}</span>
+                              <span className={`shrink-0 text-[11px] leading-[20px] ${active ? "text-white/60" : "text-white/35"}`} style={{ fontFamily: "Inter, sans-serif" }}>{formatTime(c.lastMessage?.createdAt || c.updatedAt) || "Now"}</span>
                             </div>
                             {/* "Typing..." used to render whenever this row was the
                                 SELECTED one — it tracked selection, not typing.
                                 Now it replaces the preview only while the other
                                 person is actually typing. */}
                             {typingBy[String(c._id)] ? (
-                              <p className="mt-1 text-[14px] font-normal italic leading-[20px] text-emerald-400" style={{ fontFamily: "Inter, sans-serif" }}>
+                              <p className="mt-0.5 text-[13px] font-medium italic leading-[18px] text-emerald-400" style={{ fontFamily: "Inter, sans-serif" }}>
                                 Typing…
                               </p>
                             ) : (
-                              <p className={`mt-1 truncate text-[14px] font-normal leading-[20px] ${active ? "text-purple-200" : "text-zinc-400"}`} style={{ fontFamily: "Inter, sans-serif" }}>{lastText}</p>
+                              <p className={`mt-0.5 truncate text-[13px] font-normal leading-[18px] ${active ? "text-white/75" : "text-white/45"}`} style={{ fontFamily: "Inter, sans-serif" }}>{lastText}</p>
                             )}
                           </div>
                         </button>
@@ -6877,12 +6892,12 @@ const startMeetCall = () => {
               </aside>
 
               {/* ── MAIN CHAT AREA ── */}
-              <main className={`${mobileView === "chat" ? "flex" : "hidden"} sm:flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#171717]`}>
+              <main className={`${mobileView === "chat" ? "flex" : "hidden"} sm:flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#0E0E13]`}>
                 {/* Header */}
-                <header className="flex h-16 sm:h-20 shrink-0 items-center justify-between border-b border-white/10 px-4 sm:px-8">
+                <header className="flex h-16 sm:h-20 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#0E0E13]/90 px-4 sm:px-6 backdrop-blur-xl">
                   {activeConvo ? (
                     <div className="flex items-center gap-2 sm:gap-4 min-w-0">
-                      <button onClick={() => setMobileView("list")} className="sm:hidden mr-1 grid h-8 w-8 place-items-center rounded-full bg-white/10 text-white shrink-0"><ArrowLeft size={16} /></button>
+                      <button onClick={() => setMobileView("list")} aria-label="Back to chats" className="sm:hidden mr-1 grid h-9 w-9 place-items-center rounded-full bg-white/[0.06] ring-1 ring-white/10 text-white shrink-0"><ArrowLeft size={16} /></button>
                       {/* Photo and name open their profile.
                           They looked like a link and behaved like a label — the
                           one place you are already thinking about a person was
@@ -6914,19 +6929,19 @@ const startMeetCall = () => {
                             if (id) navigate(`/profile/${id}`);
                           }}
                           title={`View ${activeConvo.otherUser?.name || "profile"}`}
-                          className="truncate text-[13px] sm:text-[14px] font-semibold leading-[20px] text-white cursor-pointer hover:underline decoration-white/40 underline-offset-2"
+                          className="truncate text-[14px] sm:text-[15px] font-semibold leading-[20px] text-white cursor-pointer hover:underline decoration-white/40 underline-offset-2"
                           style={{ fontFamily: "Inter, sans-serif" }}
                         >{activeConvo.otherUser?.name || "Unknown User"}</h1>
                         {/* Was a hardcoded green "Active Now" on every thread.
                             Reflects real presence now, and typing takes priority
                             over it while it's happening. */}
-                        <p className="text-[11px] sm:text-[12px] font-normal leading-[18px] text-zinc-500" style={{ fontFamily: "Inter, sans-serif" }}>
+                        <p className="flex items-center text-[12px] font-normal leading-[18px] text-white/45" style={{ fontFamily: "Inter, sans-serif" }}>
                           {typingBy[String(activeConvo._id)] ? (
                             <span className="text-emerald-400 italic">Typing…</span>
                           ) : onlineUsers.has(String(activeConvo.otherUser?._id)) ? (
-                            <span className="text-emerald-400">Active now</span>
+                            <span className="inline-flex items-center gap-1.5 text-emerald-400"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />Active now</span>
                           ) : (
-                            <span className="text-zinc-500">Offline</span>
+                            <span className="text-white/40">Offline</span>
                           )}
                           {activeConvo.otherUser?.role ? ` • ${activeConvo.otherUser.role}` : ""}
                         </p>
@@ -6934,35 +6949,35 @@ const startMeetCall = () => {
                     </div>
                   ) : (
                     <div>
-                      <h1 className="text-[14px] font-semibold leading-[20px] text-white" style={{ fontFamily: "Inter, sans-serif" }}>Select Chat</h1>
-                      <p className="text-[12px] leading-[18px] text-zinc-500" style={{ fontFamily: "Inter, sans-serif" }}>Choose a conversation</p>
+                      <h1 className="text-[15px] font-semibold leading-[20px] text-white" style={{ fontFamily: "Inter, sans-serif" }}>Select a chat</h1>
+                      <p className="text-[12px] leading-[18px] text-white/40" style={{ fontFamily: "Inter, sans-serif" }}>Choose a conversation from the list</p>
                     </div>
                   )}
                   <div className="flex items-center gap-2 sm:gap-4 shrink-0">
-                    <button onClick={startMeetCall} disabled={!activeConvo} className="grid h-8 w-8 sm:h-10 sm:w-10 place-items-center rounded-full bg-white/[0.06] text-white hover:bg-white/10 disabled:opacity-40" title="Google Meet">
-                      <FiVideo className="text-[16px] sm:text-[19px] text-white" />
+                    <button onClick={startMeetCall} disabled={!activeConvo} className="grid h-9 w-9 sm:h-10 sm:w-10 place-items-center rounded-full bg-white/[0.05] ring-1 ring-white/[0.08] text-white/80 transition hover:bg-white/[0.12] hover:text-white disabled:opacity-35" title="Google Meet" aria-label="Start a Google Meet call">
+                      <FiVideo className="text-[16px] sm:text-[18px]" />
                     </button>
-                    <button onClick={() => setShowProfile((v) => !v)} disabled={!activeConvo} className="hidden sm:grid h-10 w-10 place-items-center rounded-full bg-white/[0.06] text-white hover:bg-white/10 disabled:opacity-40" title="Info">
-                      <FiInfo className="text-[19px] text-white" />
+                    <button onClick={() => setShowProfile((v) => !v)} disabled={!activeConvo} className="hidden sm:grid h-10 w-10 place-items-center rounded-full bg-white/[0.05] ring-1 ring-white/[0.08] text-white/80 transition hover:bg-white/[0.12] hover:text-white disabled:opacity-35" title="Info" aria-label="Conversation info">
+                      <FiInfo className="text-[18px]" />
                     </button>
-                    <button onClick={() => setOpenChatPopup(false)} className="hidden sm:grid h-10 w-10 place-items-center rounded-full bg-white/[0.06] text-white hover:bg-white/10" title="Close">
-                      <X size={20} />
+                    <button onClick={() => setOpenChatPopup(false)} className="hidden sm:grid h-10 w-10 place-items-center rounded-full bg-white/[0.05] ring-1 ring-white/[0.08] text-white/80 transition hover:bg-white/[0.12] hover:text-white disabled:opacity-35" title="Close" aria-label="Close messages">
+                      <X size={18} />
                     </button>
                   </div>
                 </header>
 
                 {/* Messages */}
-                <section className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-20 py-4 sm:py-5">
-                  <div className="mx-auto w-fit rounded-full bg-white px-4 py-1.5 text-[10px] font-medium uppercase text-zinc-600" style={{ fontFamily: "Inter, sans-serif" }}>
+                <section className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-10 lg:px-16 py-4 sm:py-6 bg-[radial-gradient(ellipse_at_top,rgba(168,85,247,0.07),transparent_60%)]">
+                  <div className="mx-auto w-fit rounded-full border border-white/[0.08] bg-white/[0.05] px-3.5 py-1 text-[10.5px] font-medium uppercase tracking-[0.06em] text-white/50" style={{ fontFamily: "Inter, sans-serif" }}>
                     {formatChatDate()}
                   </div>
 
                   {!activeConvo ? (
-                    <div className="flex h-full items-center justify-center"><p className="text-sm text-white/40">Select a conversation to start chatting.</p></div>
+                    <div className="flex h-full flex-col items-center justify-center gap-3 text-center"><div className="grid h-14 w-14 place-items-center rounded-2xl bg-white/[0.05] ring-1 ring-white/[0.08]"><FiSend className="text-[22px] text-white/50" /></div><p className="text-[14px] text-white/45">Select a conversation to start chatting.</p></div>
                   ) : loadingMessages ? (
-                    <div className="flex h-full items-center justify-center"><p className="text-sm text-white/40">Loading messages...</p></div>
+                    <div className="flex h-full items-center justify-center"><div className="h-7 w-7 animate-spin rounded-full border-2 border-white/10 border-t-white/60" aria-label="Loading messages" /></div>
                   ) : messages.length === 0 ? (
-                    <div className="flex h-full items-center justify-center"><p className="text-sm text-white/40">No messages yet.</p></div>
+                    <div className="flex h-full flex-col items-center justify-center gap-1 text-center"><p className="text-[14px] text-white/60">No messages yet</p><p className="text-[12.5px] text-white/35">Say hello to start the conversation.</p></div>
                   ) : (
                     messages.map((m) => {
                       const senderId = getMessageSenderId(m);
@@ -6977,9 +6992,9 @@ const escrowReleasedData = parseEscrowReleasedData(m.text);
 const serviceCardData = parseServiceCardData(m.text);
 const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
                       return (
-                        <div key={m._id} className={`mt-4 sm:mt-5 flex items-start gap-2 sm:gap-4 ${isMine ? "justify-end" : "justify-start"}`}>
+                        <div key={m._id} className={`mt-3 sm:mt-4 flex items-end gap-2 sm:gap-3 ${isMine ? "justify-end" : "justify-start"}`}>
                           {!isMine && <UserAvatar user={activeConvo.otherUser} size="sm" online={false} />}
-                          <div className="max-w-[85%] sm:max-w-[610px]">
+                          <div className={`max-w-[85%] sm:max-w-[600px] flex flex-col ${isMine ? "items-end" : "items-start"}`}>
                             {hireData ? (
                               <HireCard data={hireData} conversationId={activeConvo._id} senderId={user?._id} token={token} />
                            ) : counterData ? (
@@ -7003,14 +7018,14 @@ const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
 ) : m.deleted ? (
   // Soft-deleted: the row stays so the thread keeps its shape, but the text is
   // gone server-side too, not just hidden here.
-  <div className="rounded-2xl border border-white/10 bg-white/[0.03] px-3 sm:px-4 py-2 sm:py-3 text-[13px] italic text-zinc-500">
+  <div className="rounded-[18px] border border-dashed border-white/10 px-3.5 py-2 text-[13px] italic text-white/35">
     This message was deleted
   </div>
 ) : (
                               m.text && (
                                 <div
-                                  className={`rounded-2xl px-3 sm:px-4 py-2 sm:py-3 text-[14px] sm:text-[15px] font-normal leading-[22px] tracking-[0px] break-words whitespace-pre-line ${isMine ? "text-white" : "bg-[#2b2b2b] text-zinc-200"}`}
-                                  style={{ background: isMine ? GRADIENT : undefined, fontFamily: "Plus Jakarta Sans, sans-serif" }}
+                                  className={`px-3.5 sm:px-4 py-2.5 text-[14px] sm:text-[14.5px] font-normal leading-[21px] break-words whitespace-pre-line ${isMine ? "rounded-[20px] rounded-br-md text-white shadow-[0_6px_20px_-10px_rgba(255,20,239,0.55)]" : "rounded-[20px] rounded-bl-md bg-[#1C1C24] text-white/90 ring-1 ring-white/[0.06]"}`}
+                                  style={{ background: isMine ? GRADIENT : undefined, fontFamily: "Inter, sans-serif" }}
                                 >
                                   {renderMessageText(m.text)}
                                 </div>
@@ -7040,7 +7055,7 @@ const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
                                         controls
                                         playsInline
                                         preload="metadata"
-                                        className="w-full rounded-lg bg-black"
+                                        className="w-full rounded-2xl bg-black ring-1 ring-white/10"
                                       />
                                     ) : (
                                       <button
@@ -7057,7 +7072,7 @@ const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
                                         <img loading="lazy" decoding="async"
                                           src={m.attachment.url}
                                           alt={m.attachment.name || "Attachment"}
-                                          className="w-full rounded-lg cursor-zoom-in"
+                                          className="w-full rounded-2xl ring-1 ring-white/10 cursor-zoom-in"
                                         />
                                       </button>
                                     )}
@@ -7083,7 +7098,7 @@ const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
                                   <button
                                     type="button"
                                     onClick={() => downloadFile(m.attachment.url, m.attachment.name)}
-                                    className="inline-flex items-center gap-1.5 break-all text-left text-sm text-blue-400 underline hover:text-blue-300"
+                                    className="inline-flex items-center gap-2 break-all rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-left text-[13px] text-white/85 transition hover:bg-white/[0.08]"
                                   >
                                     <Download size={13} className="shrink-0" />
                                     {m.attachment.name}
@@ -7091,7 +7106,7 @@ const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
                                 )}
                               </div>
                             )}
-                            <div className={`mt-1 sm:mt-2 flex items-center gap-1.5 text-xs text-zinc-600 ${isMine ? "justify-end" : "justify-start"}`}>
+                            <div className={`mt-1 flex items-center gap-1 px-1 text-[11px] text-white/35 ${isMine ? "justify-end" : "justify-start"}`}>
                               <span>{formatTime(m.createdAt)}</span>
                               {isMine && !m.deleted && (
                                 <MessageTicks message={m} recipientIds={recipientIds} />
@@ -7107,13 +7122,13 @@ const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
                 </section>
 
                 {/* Footer */}
-                <footer className="shrink-0 border-t border-white/5 px-3 sm:px-8 py-3 sm:py-6">
-                  <div className="flex items-center gap-2 sm:gap-6">
-                    <button onClick={() => fileInputRef.current?.click()} disabled={!activeConvo} className="grid h-7 w-7 place-items-center rounded-full border border-zinc-500 text-zinc-500 hover:text-white disabled:opacity-40 shrink-0">
+                <footer className="shrink-0 border-t border-white/[0.07] bg-[#0E0E13] px-3 sm:px-6 py-3 sm:py-4">
+                  <div className="flex items-center gap-2 sm:gap-3">
+                    <button onClick={() => fileInputRef.current?.click()} disabled={!activeConvo} aria-label="Attach a file" title="Attach a file" className="grid h-11 w-11 place-items-center rounded-full bg-white/[0.05] ring-1 ring-white/[0.08] text-white/60 transition hover:bg-white/[0.1] hover:text-white disabled:opacity-35 shrink-0">
                       <Plus size={20} />
                     </button>
                     <input ref={fileInputRef} type="file" hidden onChange={handleAttachment} />
-                    <div className="flex h-11 sm:h-12 flex-1 items-center gap-2 sm:gap-4 rounded-2xl bg-white px-3 sm:px-5 text-zinc-900">
+                    <div className="flex h-11 flex-1 items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.05] px-4 sm:px-5 text-white transition focus-within:border-fuchsia-400/40 focus-within:bg-white/[0.07]">
                       <input
                         value={input}
                         onChange={(e) => {
@@ -7126,7 +7141,7 @@ const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
                         onBlur={stopTyping}
                         onKeyDown={(e) => { if (e.key === "Enter") sendMessage(); }}
                         disabled={!activeConvo}
-                        className="flex-1 bg-transparent text-sm outline-none placeholder:text-zinc-500 disabled:cursor-not-allowed"
+                        className="flex-1 bg-transparent text-[14px] outline-none placeholder:text-white/35 disabled:cursor-not-allowed"
                         placeholder={activeConvo ? "Type a message..." : "Select conversation first"} />
                       {/* The second attach button that sat here is gone. It fired
                           the same file picker as the + on the left of the bar —
@@ -7140,17 +7155,17 @@ const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
 
               {/* ── PROFILE SIDEBAR ── */}
               {showProfile && activeConvo && (
-                <aside className="absolute right-0 top-16 sm:top-20 h-[calc(100%-64px)] sm:h-[calc(100%-80px)] w-[280px] sm:w-[300px] border-l border-white/10 bg-[#151517] p-4 sm:p-6 shadow-2xl z-50">
+                <aside className="absolute right-0 top-16 sm:top-20 h-[calc(100%-64px)] sm:h-[calc(100%-80px)] w-[280px] sm:w-[300px] overflow-y-auto border-l border-white/[0.07] bg-[#0B0B0F]/95 p-4 sm:p-6 shadow-2xl backdrop-blur-xl z-50">
                   <div className="flex justify-end">
-                    <button onClick={() => setShowProfile(false)} className="grid h-8 w-8 place-items-center rounded-full bg-white/10 text-white"><X size={16} /></button>
+                    <button onClick={() => setShowProfile(false)} aria-label="Close info" className="grid h-8 w-8 place-items-center rounded-full bg-white/[0.06] ring-1 ring-white/10 text-white hover:bg-white/[0.12]"><X size={15} /></button>
                   </div>
                   <div className="mt-6 text-center">
                     <div className="mx-auto flex h-24 w-24 items-center justify-center"><UserAvatar user={activeConvo.otherUser} size="xl" online={onlineUsers.has(String(activeConvo.otherUser?._id))} /></div>
-                    <h3 className="mt-5 text-[14px] font-semibold leading-[20px]" style={{ fontFamily: "Inter, sans-serif" }}>{activeConvo.otherUser?.name}</h3>
-                    <p className="mb-6 text-xs text-white/50">{activeConvo.otherUser?.role || "User"}</p>
-                    <h4 className="mb-3 text-xs font-semibold uppercase text-white/40">Shared Resources</h4>
+                    <h3 className="mt-4 text-[16px] font-semibold leading-[22px]" style={{ fontFamily: "Inter, sans-serif" }}>{activeConvo.otherUser?.name}</h3>
+                    <p className="mb-7 mt-0.5 text-[12.5px] capitalize text-white/45">{activeConvo.otherUser?.role || "User"}</p>
+                    <h4 className="mb-3 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-white/40">Shared files</h4>
                     <div className="space-y-3">
-                      {sharedResources.length === 0 && <p className="text-xs text-white/40">No shared files yet</p>}
+                      {sharedResources.length === 0 && <p className="rounded-xl border border-dashed border-white/10 px-3 py-4 text-[12.5px] text-white/40">No shared files yet</p>}
                       {sharedResources.map((m, i) =>
                         /* An image opens in the same viewer the message bubble
                            uses, so it can be seen and saved from here as well.
@@ -7165,12 +7180,12 @@ const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
                                 name: m.attachment.name || "image",
                               })
                             }
-                            className="block w-full break-all rounded-lg bg-[#202020] px-3 py-2 text-left text-xs hover:bg-white/10"
+                            className="block w-full break-all rounded-xl border border-white/[0.07] bg-white/[0.04] px-3 py-2.5 text-left text-[12.5px] text-white/80 transition hover:bg-white/[0.08]"
                           >
                             🖼 {m.attachment.name}
                           </button>
                         ) : (
-                          <a key={i} href={m.attachment.url} target="_blank" rel="noopener noreferrer" className="block break-all rounded-lg bg-[#202020] px-3 py-2 text-xs hover:bg-white/10">📎 {m.attachment.name}</a>
+                          <a key={i} href={m.attachment.url} target="_blank" rel="noopener noreferrer" className="block break-all rounded-xl border border-white/[0.07] bg-white/[0.04] px-3 py-2.5 text-left text-[12.5px] text-white/80 transition hover:bg-white/[0.08]">📎 {m.attachment.name}</a>
                         ),
                       )}
                     </div>
@@ -7193,7 +7208,7 @@ const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
       {/* ── INCOMING CALL ── */}
       {incomingCall && (
         <div className="fixed inset-0 z-[999999] flex items-center justify-center bg-black/70 px-4">
-          <div className="w-[92vw] max-w-[360px] rounded-2xl bg-[#121212] p-6 text-center text-white">
+          <div className="w-[92vw] max-w-[360px] rounded-[24px] border border-white/[0.08] bg-[#0E0E13] p-7 text-center text-white shadow-[0_30px_80px_rgba(0,0,0,0.6)]">
             <p className="mb-1 text-lg font-semibold">Incoming {callType === "audio" ? "Audio" : "Video"} Call</p>
             <p className="mb-6 text-sm text-white/60">{incomingCall.fromUser.name} is calling you</p>
             <div className="flex justify-center gap-4">

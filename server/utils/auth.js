@@ -85,7 +85,7 @@ async function requireAuth(req, res, next) {
       return res.status(401).json({ success: false, error: "unauthorized" });
     }
 
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    const payload = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ["HS256"] });
 
     // ✅ Admin token — AdminUser se resolve karo
     /* Not cached, on purpose. Admin tokens live 12 hours against a user's 7
@@ -191,7 +191,7 @@ async function optionalAdmin(req, _res, next) {
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : null;
     if (!token) return next();
 
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    const payload = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ["HS256"] });
     if (payload.type !== "admin") return next();
 
     // Uncached and isActive-checked, matching requireAuth — a deactivated

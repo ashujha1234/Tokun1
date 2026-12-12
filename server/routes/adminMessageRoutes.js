@@ -14,6 +14,7 @@ const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 
 const { requireAuth } = require("../utils/auth");
+const { requireAdmin } = require("../middleware/requireAdmin");
 const { notifyAdmins } = require("../utils/notifyAdmins");
 
 /**
@@ -52,6 +53,12 @@ async function unreadCountsByConversation(conversationIds, viewerId) {
 
 const uploadToAzure = require("../utils/uploadToAzure");
 const upload = require("../utils/chatUpload");
+
+/* Every /admin/* route below is the admin side of the support inbox, and all
+   but /admin/unread-count only checked that someone was logged in — so any
+   user could read every admin↔seller thread and post as an admin. Gated here,
+   once, ahead of all of them, so a route added later cannot forget it. */
+router.use("/admin", requireAuth, requireAdmin);
 
 // Optional Seller model
 let Seller = null;

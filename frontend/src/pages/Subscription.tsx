@@ -660,13 +660,10 @@
 
 
 // src/pages/Subscription.tsx
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
-import { Check, X } from "lucide-react";
+import { Check, Minus, ShieldCheck, Sparkles } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNavigate } from "react-router-dom";
 import { withTokunBranding } from "@/lib/razorpayTheme";
@@ -712,8 +709,15 @@ const getAuthToken = () =>
 
 const GRAD = "linear-gradient(270deg, #FF14EF 0%, #1A73E8 100%)";
 
+/* Server's yearly rule (server/config/plans.js priceFor): 12 months less 20%,
+   rounded once on the year. The per-month figure is derived from that total so
+   the two numbers on a card can never disagree. */
+const YEARLY_DISCOUNT = 0.2;
+
+/* The selected card's fill — the brand gradient at half strength, laid over
+   the card's dark base so it reads the same on any page background. */
 const SELECTED_CARD_BG =
-  "linear-gradient(180deg, rgba(255, 20, 239, 0.5) 0%, rgba(26, 115, 232, 0.5) 100%)";
+  "linear-gradient(180deg, rgba(255, 20, 239, 0.5) 0%, rgba(26, 115, 232, 0.5) 100%), #0B0B0E";
 
 const INR = (n: number) =>
   new Intl.NumberFormat("en-IN", {
@@ -746,7 +750,8 @@ export default function Subscription() {
                              had been "activated" when nothing had changed.
        anything else       → a real upgrade */
   const ctaFor = (plan: PlanKey) => {
-    if (plan === currentPlanKey) return { ctaLabel: "Current plan", disabled: true, isCurrent: true };
+    // Only a signed-in account has a plan; a visitor would otherwise be told Free is theirs.
+    if (user && plan === currentPlanKey) return { ctaLabel: "Current plan", disabled: true, isCurrent: true };
     if (plan === "Free") return { ctaLabel: "Included with every account", disabled: true, isCurrent: false };
     /* Enterprise is billed to an organization: the checkout route is
        /order/create/org and it needs an orgId. A signed-in individual — Pro or
@@ -771,24 +776,30 @@ export default function Subscription() {
   };
   const navigate = useNavigate();
   const [annual, setAnnual] = useState(false);
+  /* The highlighted card — gradient frame and gradient button. Starts on Pro
+     and moves to whichever card is clicked. */
   const [selected, setSelected] = useState<PlanKey>("Pro");
-  const [creating, setCreating] = useState(false);
-
-  const prices = { Free: 0, Pro: 799, Enterprise: 7999 } as const;
-  const tokens = { Free: "5,000", Pro: "100,000", Enterprise: "1,000,000" } as const;
-
-  const orgId = user?.orgId || null;
-
-  const note = annual ? "Billed yearly (Save up to 20%)" : undefined;
+  /* Which card's checkout is in flight, so only that button shows progress
+     and none of them can start a second checkout meanwhile. */
+  const [creating, setCreating] = useState<PlanKey | null>(null);
 
   if (!isReady) {
-    return <div className="min-h-screen bg-[#07080A] text-white">Loading…</div>;
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#07080A]">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/15 border-t-white/70" />
+      </div>
+    );
   }
 
-  const priceFor = (p: PlanKey) => {
-    const m = prices[p];
-    const v = annual ? Math.round(m * 0.8) : m;
-    return `${INR(v)}/month`;
+  /* What a card prints for its price, for the cycle currently shown. */
+  const pricing = (plan: PlanKey) => {
+    const monthly = PLAN_META[plan].priceMonthly;
+    const yearlyTotal = Math.round(monthly * 12 * (1 - YEARLY_DISCOUNT));
+    return {
+      monthly,
+      perMonth: annual ? Math.round(yearlyTotal / 12) : monthly,
+      yearlyTotal,
+    };
   };
 
   // The per-file loader that used to live here is gone — see
@@ -915,7 +926,7 @@ export default function Subscription() {
     navigate("/self-dash?tab=subscription");
   };
 
-  const startPurchase = async (plan: PlanKey = selected) => {
+  const startPurchase = async (plan: PlanKey) => {
     /* The plan comes in as an argument now.
 
        It used to read `selected`, and every card called
@@ -929,7 +940,7 @@ export default function Subscription() {
       return;
     }
 
-    setCreating(true);
+    setCreating(plan);
 
     try {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -1006,7 +1017,7 @@ export default function Subscription() {
     } catch (e: any) {
       console.error("[Subscribe] ❌ FLOW FAILED:", e?.message || e);
     } finally {
-      setCreating(false);
+      setCreating(null);
     }
   };
 
@@ -1034,7 +1045,7 @@ export default function Subscription() {
       return;
     }
 
-    setCreating(true);
+    setCreating("Enterprise");
 
     try {
       const res = await fetch(CREATE_ORG_ORDER_URL, {
@@ -1109,175 +1120,83 @@ export default function Subscription() {
             },
       );
     } finally {
-      setCreating(false);
+      setCreating(null);
     }
   };
 
+  const choose = (plan: PlanKey) => {
+    setSelected(plan);
+    if (creating) return;
+    if (plan === "Enterprise") startEnterprisePurchase();
+    else startPurchase(plan);
+  };
+
   return (
-    <div className="min-h-screen bg-[#07080A] text-white">
+    <div className="relative min-h-screen overflow-x-hidden bg-[#07080A] text-white">
+      {/* Two soft brand glows behind the hero — the same pink and blue as the
+          gradient, kept faint so the cards stay the brightest thing on screen. */}
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-[620px] overflow-hidden">
+        <div className="absolute left-1/2 top-[-220px] h-[520px] w-[900px] -translate-x-[70%] rounded-full bg-[#FF14EF]/[0.10] blur-[120px]" />
+        <div className="absolute left-1/2 top-[-160px] h-[480px] w-[820px] -translate-x-[20%] rounded-full bg-[#1A73E8]/[0.12] blur-[120px]" />
+      </div>
+
       <Header />
 
-      {/* No `container`.
-       *
-       * That class snaps the page down to the current breakpoint — so from 768px
-       * to 1023px it was a flat 768px wide, and a 900px tablet got exactly the
-       * same 736px of usable width as a 768px one. `max-w-[1100px]` was already
-       * the binding limit above 1100, so all `container` ever did here was throw
-       * away real width in the middle of the range.
-       *
-       * That thrown-away width is what stopped three cards fitting on a tablet:
-       * they need 774px and the cap allowed 736px, at every width from 768 to
-       * 1023. Without it a 820px iPad has 788px and they fit. */}
-      <main className="mx-auto max-w-[1100px] px-4 pt-16 sm:pt-18 pb-10">
-        {/* Title */}
-        <div className="text-center max-w-[780px] mx-auto space-y-2">
-          <h1 className='font-["Inter"] font-semibold text-[22px] sm:text-[26px] leading-tight'>
-            Flexible Subscription Plans for Every Need
-          </h1>
-
-          <p className='font-["Inter"] text-[13px] text-white/80'>
-            Select the plan that perfectly fits your tokun optimization goals.
-          </p>
-        </div>
-
-        {/* Billing toggle */}
-        <div className="mt-5 mb-6 flex items-center justify-center gap-4 sm:gap-6 text-[12px]">
-          <span className="leading-none">Billed monthly</span>
-
-          <Switch
-            id="billing"
-            checked={annual}
-            onCheckedChange={setAnnual}
-            className={[
-              "relative inline-flex h-5 w-9 rounded-full border border-white/20 transition-colors",
-              "data-[state=checked]:border-transparent",
-              "[&>span]:pointer-events-none [&>span]:block [&>span]:h-4 [&>span]:w-4 [&>span]:rounded-full [&>span]:bg-white [&>span]:transition-transform",
-              "[&>span]:translate-x-0.5 data-[state=checked]:[&>span]:translate-x-[18px]",
-            ].join(" ")}
-            style={annual ? { background: GRAD } : { background: "#17171A" }}
-          />
-
-          <span className="leading-none">
-            Billed yearly <span>(Save up to 20%)</span>
+      <main className='relative mx-auto max-w-[1160px] px-4 pb-20 pt-4 font-["Inter"] sm:px-6 lg:pt-6'>
+        {/* Hero */}
+        <section className="mx-auto max-w-[720px] text-center">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-[12px] font-medium text-white/70">
+            <Sparkles className="h-3.5 w-3.5 text-[#E879F9]" aria-hidden />
+            Pricing
           </span>
-        </div>
+          <h1 className="mt-3 text-[32px] font-semibold leading-[1.1] tracking-[-0.02em] [text-wrap:balance] sm:text-[42px]">
+            Plans that grow with{" "}
+            <span
+              className="whitespace-nowrap bg-clip-text text-transparent"
+              style={{ backgroundImage: "linear-gradient(90deg, #FF14EF 0%, #1A73E8 100%)" }}
+            >
+              your prompts
+            </span>
+          </h1>
+          <p className="mx-auto mt-3 max-w-[540px] text-[14.5px] leading-relaxed text-white/60">
+            Start free with SmartGen and the Prompt Optimizer. Upgrade for more monthly tokens,
+            unlimited history and faster support.
+          </p>
 
-        {/* Cards.
+          <BillingToggle annual={annual} onChange={setAnnual} />
+        </section>
 
-            Each card and its phone-only feature panel share ONE grid cell (the
-            wrapping div), rather than the panel being a grid item of its own.
-            As a sibling it would take the next cell, and at `sm` — two columns,
-            where the panels are still visible — the grid would fill as
-            card/panel/card/panel across the rows and the three plans would stop
-            lining up. Inside a cell it always sits under its own card, at every
-            width. */}
-        {/* 1 column, then 3. Never 2.
-         *
-         * `min-[806px]` for three: the card is a fixed 250px and cannot shrink —
-         * its own token line and CTA are 200px inside 48px of padding, so 248px
-         * is the floor (see PlanCard). Three of them plus two 12px gaps need
-         * 774px of content, which with `px-4` is a 806px viewport. A named
-         * breakpoint would be wrong in both directions: `md` (768px) is 38px
-         * short and would overflow, and `lg` (1024px) leaves every tablet
-         * between 806 and 1023 stacked for no reason.
-         *
-         * `min-[544px]` for two, derived the same way: 2 × 250 + one 12px gap +
-         * 32px of padding.
-         *
-         * `min-[760px]` for three, with a NARROWER card — iPad Mini is 768px and
-         * has to show one row. The card drops to 234px there and CardContent's
-         * padding drops with it, which is what makes the fixed 200px CTA still
-         * fit; see PlanCard for the arithmetic. 3 × 234 + two 12px gaps = 726,
-         * inside the 728 that 760px leaves after px-4.
-         *
-         * ── Two columns was previously refused, deliberately ──
-         *
-         * This note used to read "1 column, then 3. Never 2", on the grounds
-         * that three cards shown as two-plus-one is a comparison laid out as two
-         * things and an afterthought. That reasoning stands, which is why the
-         * two-column band is now only 544–759 — the widths where three genuinely
-         * do not fit — rather than everything below 806. */}
-        <div className="grid grid-cols-1 min-[544px]:grid-cols-2 min-[760px]:grid-cols-3 gap-3 lg:gap-x-2 lg:gap-y-4 justify-items-center">
-          <div className="flex w-full flex-col items-center">
-            <PlanCard
-              selected={selected === "Free"}
-              onSelect={() => setSelected("Free")}
-              onChoose={() => {
-                if (!creating) setSelected("Free");
-                startPurchase("Free");
-              }}
-              {...ctaFor("Free")}
-              title="Free"
-              subtitle="(Individuals)"
-              price={priceFor("Free")}
-              tokens={tokens.Free}
-              extras={[{ label: "Extra Tokens Feature", value: "No" }]}
-            />
-            {/* md:hidden — from md up the comparison table renders below, and
-                showing both would print the same nine facts twice. */}
-            <div className="md:hidden">
-              <PlanFeatureList plan="free" title="Free" />
-            </div>
-            <PlanGroupDivider />
-          </div>
+        {/* Plans */}
+        <section
+          aria-label="Plans"
+          className="mx-auto mt-8 grid max-w-[420px] grid-cols-1 gap-5 md:max-w-none md:grid-cols-3 md:gap-4 lg:gap-6"
+        >
+          {PLAN_ORDER.map((plan) => {
+            const cta = ctaFor(plan);
+            return (
+              <PlanCard
+                key={plan}
+                plan={plan}
+                annual={annual}
+                pricing={pricing(plan)}
+                isCurrent={cta.isCurrent}
+                ctaLabel={cta.ctaLabel}
+                disabled={cta.disabled || (creating !== null && creating !== plan)}
+                loading={creating === plan}
+                selected={selected === plan}
+                onSelect={() => setSelected(plan)}
+                onChoose={() => choose(plan)}
+              />
+            );
+          })}
+        </section>
 
-          <div className="flex w-full flex-col items-center">
-            <PlanCard
-              selected={selected === "Pro"}
-              onSelect={() => setSelected("Pro")}
-              onChoose={() => {
-                if (!creating) setSelected("Pro");
-                startPurchase("Pro");
-              }}
-              {...ctaFor("Pro")}
-              title="Pro"
-              subtitle="(Individuals)"
-              price={priceFor("Pro")}
-              tokens={tokens.Pro}
-              highlight="Most Popular"
-              extras={[
-                { label: "Extra Tokens Feature", value: "Yes" },
-                { label: "No. of Extra Tokens", value: "50,000" },
-                { label: "Extra Token Price", value: "₹200" },
-              ]}
-            />
-            <div className="md:hidden">
-              <PlanFeatureList plan="pro" title="Pro" />
-            </div>
-            <PlanGroupDivider />
-          </div>
-
-          <div className="flex w-full flex-col items-center">
-            <PlanCard
-              selected={selected === "Enterprise"}
-              onSelect={() => setSelected("Enterprise")}
-              onChoose={() => {
-                if (!creating) setSelected("Enterprise");
-                startEnterprisePurchase();
-              }}
-              {...ctaFor("Enterprise")}
-              title="Enterprise"
-              subtitle="(Organization)"
-              price={priceFor("Enterprise")}
-              tokens={tokens.Enterprise}
-              extras={[
-                { label: "Extra Tokens Feature", value: "Yes" },
-                { label: "No. of Extra Tokens", value: "100,000" },
-                { label: "Extra Token Price", value: "₹199" },
-              ]}
-            />
-            <div className="md:hidden">
-              <PlanFeatureList plan="ent" title="Enterprise" />
-            </div>
-          </div>
-        </div>
-
-        {/* Comparison Table */}
-        <ComparisonTable />
-
-        <p className='text-center text-[11px] mt-5 font-["Inter"] leading-[1] text-white/70'>
-          {note ?? " "}
+        <p className="mt-8 flex items-center justify-center gap-2 text-center text-[12.5px] text-white/45">
+          <ShieldCheck className="h-4 w-4 shrink-0 text-white/40" aria-hidden />
+          Payments are processed securely by Razorpay. Prices in INR.
         </p>
+
+        <ComparisonTable annual={annual} pricing={pricing} />
       </main>
 
       <Footer />
@@ -1285,376 +1204,356 @@ export default function Subscription() {
   );
 }
 
-/* -------------------- Plan Card -------------------- */
+/* -------------------- Plan content -------------------- */
+
+const PLAN_ORDER: PlanKey[] = ["Free", "Pro", "Enterprise"];
+
+/* Monthly prices and token allowances mirror server/config/plans.js, which is
+   what checkout actually charges and grants. Change them there first. */
+const PLAN_META: Record<
+  PlanKey,
+  { column: PlanColumn; audience: string; blurb: string; priceMonthly: number; tokens: string; popular?: boolean }
+> = {
+  Free: {
+    column: "free",
+    audience: "For individuals",
+    blurb: "Everything you need to try Tokun's AI tools.",
+    priceMonthly: 0,
+    tokens: "5,000",
+  },
+  Pro: {
+    column: "pro",
+    audience: "For individuals",
+    blurb: "For people who optimise prompts every day.",
+    priceMonthly: 799,
+    tokens: "1,00,000",
+    popular: true,
+  },
+  Enterprise: {
+    column: "ent",
+    audience: "For organizations",
+    blurb: "One shared token pool for your whole team.",
+    priceMonthly: 7999,
+    tokens: "10,00,000",
+  },
+};
+
+type Pricing = { monthly: number; perMonth: number; yearlyTotal: number };
+
+/* -------------------- Billing toggle -------------------- */
+
+function BillingToggle({ annual, onChange }: { annual: boolean; onChange: (v: boolean) => void }) {
+  const option = (value: boolean, label: React.ReactNode) => {
+    const active = annual === value;
+    return (
+      <button
+        type="button"
+        role="radio"
+        aria-checked={active}
+        onClick={() => onChange(value)}
+        className={`relative flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
+          active ? "text-white" : "text-white/55 hover:text-white/80"
+        }`}
+        style={active ? { background: GRAD } : undefined}
+      >
+        {label}
+      </button>
+    );
+  };
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Billing cycle"
+      className="mx-auto mt-5 inline-flex items-center rounded-full border border-white/10 bg-white/[0.04] p-1"
+    >
+      {option(false, "Monthly")}
+      {option(
+        true,
+        <>
+          Yearly
+          <span
+            className={`rounded-full px-1.5 py-0.5 text-[10.5px] font-semibold ${
+              annual ? "bg-white/20 text-white" : "bg-emerald-400/15 text-emerald-300"
+            }`}
+          >
+            Save 20%
+          </span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* -------------------- Plan card -------------------- */
 
 function PlanCard({
+  plan,
+  annual,
+  pricing,
+  isCurrent,
+  ctaLabel,
+  disabled,
+  loading,
   selected,
   onSelect,
   onChoose,
-  title,
-  subtitle,
-  price,
-  tokens,
-  extras,
-  highlight = "",
-  /* Same three the dashboard's card takes, so a plan reads the same in both
-     places — see SubscriptionsSection in components/PromptHistory.tsx. */
-  isCurrent = false,
-  ctaLabel = "Choose Plan",
-  disabled = false,
+}: {
+  plan: PlanKey;
+  annual: boolean;
+  pricing: Pricing;
+  isCurrent: boolean;
+  ctaLabel: string;
+  disabled: boolean;
+  loading: boolean;
+  selected: boolean;
+  onSelect: () => void;
+  onChoose: () => void;
 }) {
-  const [amount, per] = price.split("/");
+  const meta = PLAN_META[plan];
+  const isFree = pricing.monthly === 0;
+  // The gradient follows the selected card; "Most popular" stays on Pro.
+  const featured = selected;
+  // Secondary text needs more weight on the gradient than on the dark card.
+  const muted = featured ? "text-white/75" : "text-white/45";
 
-  return (
-    <Card
-      onClick={onSelect}
-      /* 250 × 400 everywhere except one band: 234 × 400 from 760 to 805.
-       *
-       * This was briefly `w-full lg:w-[250px]` so the card would run to the page
-       * margins on a phone. That worked and changed what the card IS — 250×400
-       * became 358×400 on a phone, the same content in a squat frame with a
-       * wrapped token line and a button that no longer filled its row. A card
-       * people recognise is worth more than a card that fills the width, so the
-       * width does not track the viewport.
-       *
-       * ── Why 234, and why only there ──
-       *
-       * iPad Mini is 768px and has to show all three plans in one row. Three
-       * 250px cards need 806px (see the grid note), so at 768 something has to
-       * give, and 16px off each card is less of a change than a fourth layout.
-       *
-       * 234 is not a guess: 760px minus px-4 leaves 728, minus two 12px gaps
-       * leaves 704, divided by three is 234.67.
-       *
-       * It is also exactly compensated. The binding constraint is the 200px CTA
-       * inside CardContent's `p-6` — 200 + 48 = 248, which is the real floor at
-       * 250. Dropping the padding to px-4 in the same band gives 234 − 32 = 202
-       * of content box, the identical 202 that 250 − 48 gives. The CTA fits the
-       * same, and the w-[220px] column spills the same 18px it already spills at
-       * 250. Nothing inside the card is any tighter than it is today.
-       *
-       * Both numbers move together or neither does. Changing one without the
-       * other pushes the CTA out of the card. */
-      className="relative cursor-pointer flex flex-col w-[250px] min-[760px]:w-[234px] min-[806px]:w-[250px] h-[400px]"
-      style={{
-        borderRadius: 16,
-        border: "1px solid #35343C",
-        background: selected ? SELECTED_CARD_BG : "#0D0D0E",
-        color: "#FFFFFF",
-      }}
-    >
-      {highlight && (
-        <div
-          className="absolute -top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-full text-[10px] font-medium border border-white/25"
-          style={{ background: GRAD, color: "#fff" }}
-        >
-          {highlight}
-        </div>
-      )}
-
-      <CardHeader className="pt-5 pb-2">
-        <div className="space-y-3">
-          <CardTitle className='text-center font-["Inter"] font-semibold text-[32px] leading-[1]'>
-            {title}
-          </CardTitle>
-
-          <div className='text-center font-["Inter"] text-[12px] leading-[1]'>
-            {subtitle}
-          </div>
-
-          <div className="text-center mt-6">
-            <span className='font-["Inter"] font-semibold text-[28px] leading-[1]'>
-              {amount}
-            </span>
-
-            <span className='ml-1 align-middle font-["Inter"] font-normal text-[16px] leading-[1]'>
-              /{per}
-            </span>
-          </div>
-        </div>
-      </CardHeader>
-
-      {/* px-4 in the 760–805 band, paired with the card's 234px there — see the
-          width note on the card. CardContent's own `p-6` is 48px horizontally,
-          so the w-[220px] column already spills 18px at a 250px card; 234 − 32
-          leaves the same 202px content box, so it spills exactly the same and
-          nothing inside gets tighter. */}
-      <CardContent className="flex-1 flex items-center justify-center min-[760px]:px-4 min-[806px]:px-6">
-        <div className="w-[220px] mx-auto">
-          <div className='text-center font-["Inter"] text-[16px] leading-[1] whitespace-nowrap'>
-            Monthly Tokens: {tokens}
-          </div>
-
-          <ul className="mt-4 space-y-2 mx-auto">
-            {extras.map((e) => {
-              const negative = e.value === "No" || e.value === "—";
-
-              return (
-                <li
-                  key={e.label}
-                  className="grid grid-cols-[16px_max-content_8px_1fr] gap-x-2 items-center"
-                >
-                  {negative ? (
-                    <X className="h-[14px] w-[14px]" />
-                  ) : (
-                    <Check className="h-[14px] w-[14px]" />
-                  )}
-
-                  <span className='font-["Inter"] text-[12px] leading-[1]'>
-                    {e.label}
-                  </span>
-
-                  <span className='font-["Inter"] text-[12px] leading-[1]'>
-                    :
-                  </span>
-
-                  <span className='font-["Inter"] text-[12px] leading-[1] font-medium'>
-                    {e.value}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      </CardContent>
-
-      {/* This is the override that actually matters. CardFooter's default `p-6`
-          puts 48px of horizontal padding around a fixed w-[200px] CTA — 200 + 48
-          = 248, which is where the 250px floor came from. px-4 makes it 232, so
-          the button fits a 234px card with 2px to spare. Moving the card width
-          without this pushes the CTA out through the side of the card. */}
-      <CardFooter className="pt-3 pb-5 flex justify-center min-[760px]:px-4 min-[806px]:px-6">
-        <Button
-          onClick={(e) => {
-            e.stopPropagation();
-            if (disabled) return;
-            onChoose();
-          }}
-          disabled={disabled}
-          /* `whitespace-normal` and an auto height are the fix, and they have
-             to come together.
-
-             The base Button (components/ui/button.tsx) sets whitespace-nowrap.
-             Combined with the fixed w-[200px] here, any label wider than 200px
-             at 16px had nowhere to go and rendered straight out through both
-             sides of the button's own border — which is what "Included with
-             every account", the longest label of the five, did on desktop. It
-             is 27 characters; every other label is at most 13.
-
-             Allowing the wrap needs the height to stop being fixed too, or the
-             second line just overflows vertically instead. min-h keeps the
-             one-line buttons on the other cards exactly the size they were, so
-             the three cards still line up. */
-          className='font-["Inter"] text-[16px] leading-tight w-[200px] max-w-full min-h-[50px] h-auto px-3 py-2 whitespace-normal rounded-[6px] disabled:opacity-100 disabled:cursor-default'
-          style={
-            /* The plan you're already on is a state, not an offer. */
-            isCurrent
-              ? { background: "#14532D", border: "1px solid rgba(187,247,208,0.35)", color: "#BBF7D0" }
-              : disabled
-                ? { background: "transparent", border: "1px solid rgba(255,255,255,0.25)", color: "rgba(255,255,255,0.45)" }
-                : selected
-                  ? { background: GRAD, border: "1px solid #FFFFFF", color: "#fff" }
-                  : { background: "transparent", border: "1px solid #FFFFFF", color: "#fff" }
-          }
-          variant="ghost"
-        >
-          {ctaLabel}
-        </Button>
-      </CardFooter>
-    </Card>
-  );
-}
-
-/* -------------------- Plan comparison -------------------- */
-
-/**
- * What the three plans differ on, as data.
- *
- * It used to be nine `row(...)` calls with JSX baked into each cell, which meant
- * the only way to show this information was as that one table — and that table is
- * `min-w-[650px]`, so on a phone the whole comparison sat behind a sideways drag
- * most people never discovered. Nine features and three plans, and the answer to
- * "what do I get for ₹200" was off-screen.
- *
- * Plain values, so the same nine facts can be drawn two ways: the table on a wide
- * screen, and one list per plan inside that plan's own card on a narrow one. A
- * cell holds `true`/`false` (a tick or a cross) or a string (shown as text) —
- * never markup, because markup is what tied this to a single layout before.
- *
- * The parentheses are gone from the strings: "(up to 5 entries)" was written that
- * way to stop a bare fragment reading oddly under a column header, and both
- * renderers now put the feature name right beside the value, so "History — up to
- * 5 entries" needs no bracket to make sense.
- */
-/* `PlanColumn`, not `PlanKey` — that name is already taken further up by the
-   plan's display name ("Free" | "Pro" | "Enterprise"), and two types one
-   capital letter apart is a trap. This one names a COLUMN of the comparison
-   data below, which each card passes explicitly. */
-type PlanColumn = "free" | "pro" | "ent";
-type Cell = boolean | string;
-
-const COMPARISON_ROWS: { label: string; free: Cell; pro: Cell; ent: Cell }[] = [
-  { label: "Basic Access to AI Tools (SmartGen, Product Optimiser)", free: true, pro: true, ent: true },
-  { label: "Chat Support", free: false, pro: true, ent: true },
-  { label: "Email Support", free: true, pro: true, ent: true },
-  { label: "Team Features", free: false, pro: false, ent: true },
-  { label: "No. of Team Members", free: false, pro: false, ent: true },
-  { label: "History", free: "up to 5 entries", pro: "unlimited entries", ent: "unlimited entries" },
-  {
-    label: "Token Usage (Counted monthly only)",
-    free: "section-wise",
-    pro: "section-wise",
-    ent: "section-wise",
-  },
-  {
-    label: "Extra Tokens Feature",
-    free: false,
-    pro: "50,000 for ₹200",
-    ent: "100,000 for ₹199",
-  },
-  {
-    label: "Phone Support",
-    free: "9:00–18:00, MON–SUN",
-    pro: "9:00–18:00, MON–SUN",
-    ent: "24/7 Dedicated Support",
-  },
-];
-
-/**
- * The line between one plan and the next, on a phone.
- *
- * BETWEEN GROUPS, not between a card and its own feature list. A plan is two
- * blocks now — the pricing card and the list under it — and the boundary that
- * needs marking is where that pair ends and the next plan begins. A rule between
- * a card and its own list would say the opposite of the truth: that the two
- * belong to different things.
- *
- * Full width, and that is the point of it: an edge-to-edge rule reads as "a
- * section ended here", which is exactly what happened.
- *
- * `md:hidden` because from md up the plans sit side by side in columns, where
- * the gap between them already says this and a horizontal rule would be
- * pointing the wrong way entirely.
- *
- * Rendered after Free and after Pro, and NOT after Enterprise — a divider below
- * the last plan separates it from nothing.
- */
-function PlanGroupDivider() {
-  return (
+  const body = (
     <div
-      className="mt-6 mb-2 h-px w-full md:hidden"
-      style={{ background: "rgba(255,255,255,0.12)" }}
-    />
-  );
-}
+      className="relative flex h-full flex-col rounded-[19px] p-6 transition-[background] duration-300 sm:p-7"
+      style={{ background: featured ? SELECTED_CARD_BG : "#0B0B0E" }}
+    >
+      {/* Name + badge */}
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-[20px] font-semibold tracking-[-0.01em]">{plan}</h2>
+        {isCurrent ? (
+          <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
+            Your plan
+          </span>
+        ) : meta.popular ? (
+          <span
+            className="rounded-full border border-white/30 px-2.5 py-1 text-[11px] font-semibold text-white"
+            style={{ background: GRAD }}
+          >
+            Most popular
+          </span>
+        ) : null}
+      </div>
+      <p className={`mt-1 text-[12.5px] ${muted}`}>{meta.audience}</p>
+      <p className="mt-4 min-h-[40px] text-[13.5px] leading-relaxed text-white/65">{meta.blurb}</p>
 
-/**
- * One plan's column of the comparison, as a list — the phone layout.
- *
- * A SEPARATE PANEL BELOW ITS CARD, not content inside it. The card is a fixed
- * 400px tall holding a price, a token count and three lines, and it is that size
- * on purpose; nine more rows do not go in it without either clipping them or
- * changing a card design that was already right. So the card is left exactly as
- * it is and this sits underneath it — with PlanGroupDivider marking where the
- * pair ends, rather than a rule between the two halves of one plan.
- *
- * Position is what says which plan it belongs to, and the heading confirms it —
- * the card is 400px tall, so by the time you have scrolled to the bottom of this
- * list its card may be off the top of the screen.
- *
- * Crosses are kept rather than filtered out. "No chat support" is a reason to
- * upgrade, and a list of only the good news is a worse answer to "what is the
- * difference between these" than a list with gaps in it.
- */
-function PlanFeatureList({ plan, title }: { plan: PlanColumn; title: string }) {
-  return (
-    /* The card's width, flat 250px like the card itself — so the panel reads as
-       belonging to the thing above it rather than as a new section that happens
-       to follow it. */
-    <div className="mt-3 w-[250px]">
-      <div
-        className="rounded-[16px] px-4 py-4"
-        style={{ border: "1px solid #35343C", background: "#0D0D0E" }}
-      >
-        <div className='mb-3 font-["Inter"] text-[11px] uppercase tracking-wider text-white/40'>
-          {title} includes
+      {/* Price */}
+      <div className="mt-6">
+        <div className="flex items-end gap-2">
+          <span className="text-[40px] font-semibold leading-none tracking-[-0.03em]">
+            {INR(pricing.perMonth)}
+          </span>
+          <span className="pb-1 text-[13px] text-white/50">/ month</span>
+          {annual && !isFree && (
+            <span className="pb-1 text-[13px] text-white/35 line-through">{INR(pricing.monthly)}</span>
+          )}
         </div>
+        <p className={`mt-2 h-[18px] text-[12.5px] ${muted}`}>
+          {isFree
+            ? "No payment needed"
+            : annual
+              ? `${INR(pricing.yearlyTotal)} billed yearly`
+              : "Billed monthly"}
+        </p>
+      </div>
 
-        <ul className="space-y-2.5">
+      {/* CTA — right under the price so the three buttons line up across cards */}
+      <button
+        type="button"
+        onClick={() => !disabled && !loading && onChoose()}
+        disabled={disabled || loading}
+        aria-busy={loading}
+        className={`mt-6 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[14px] font-semibold leading-tight transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B0B0E] ${
+          isCurrent
+            ? "cursor-default border border-emerald-400/25 bg-emerald-400/10 text-emerald-200"
+            : disabled
+              ? "cursor-default border border-white/10 bg-white/[0.03] text-white/40"
+              : featured
+                ? "border border-white text-white shadow-[0_8px_30px_-8px_rgba(255,20,239,0.55)] hover:brightness-110"
+                : "border border-white/15 bg-white/[0.06] text-white hover:bg-white/[0.12]"
+        }`}
+        style={!isCurrent && !disabled && featured ? { background: GRAD } : undefined}
+      >
+        {loading && (
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" aria-hidden />
+        )}
+        {loading ? "Opening checkout…" : ctaLabel}
+      </button>
+
+      {/* What's included */}
+      <div className="mt-7 border-t border-white/[0.08] pt-6">
+        <p className={`text-[11px] font-semibold uppercase tracking-[0.08em] ${muted}`}>What's included</p>
+        <ul className="mt-4 space-y-3">
+          <FeatureItem included>
+            <span className="font-semibold text-white">{meta.tokens}</span> tokens every month
+          </FeatureItem>
           {COMPARISON_ROWS.map((r) => {
-            const v = r[plan];
-            const yes = v !== false;
-
+            const v = r[meta.column];
+            const included = v !== false;
             return (
-              <li key={r.label} className="flex items-start gap-2">
-                {yes ? (
-                  <Check className="mt-[2px] h-[13px] w-[13px] shrink-0" />
-                ) : (
-                  <X className="mt-[2px] h-[13px] w-[13px] shrink-0 text-white/35" />
-                )}
-
-                <span
-                  className={`font-["Inter"] text-[12px] leading-snug ${
-                    yes ? "text-white/80" : "text-white/35"
-                  }`}
-                >
-                  {r.label}
-                  {/* Only when the value says something the label doesn't. A
-                      tick beside "Chat Support" already means yes; printing
-                      "yes" after it would be noise. */}
-                  {typeof v === "string" && <span className="text-white"> — {v}</span>}
-                </span>
-              </li>
+              /* Exclusions only on phones, where this list is the whole
+                 comparison; from md up the table below shows them. */
+              <FeatureItem key={r.label} included={included} className={included ? "" : "md:hidden"}>
+                {r.label}
+                {typeof v === "string" && <span className={muted}> · {v}</span>}
+              </FeatureItem>
             );
           })}
         </ul>
       </div>
     </div>
   );
+
+  /* A 1px frame on every card: the gradient on the selected one, a faint line
+     on the rest. Same thickness either way, so selecting never shifts layout. */
+  return (
+    <div
+      onClick={onSelect}
+      className={`relative cursor-pointer rounded-[20px] p-px transition-shadow duration-300 ${
+        selected ? "shadow-[0_0_60px_-20px_rgba(255,20,239,0.5)]" : "hover:shadow-[0_0_40px_-24px_rgba(255,255,255,0.35)]"
+      }`}
+      style={{ background: selected ? GRAD : "rgba(255,255,255,0.09)" }}
+    >
+      {body}
+    </div>
+  );
 }
 
-function ComparisonTable() {
+function FeatureItem({
+  included,
+  className = "",
+  children,
+}: {
+  included: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <li className={`flex items-start gap-2.5 ${className}`}>
+      {included ? (
+        <span className="mt-[1px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-[#A855F7]/15">
+          <Check className="h-3 w-3 text-[#D8B4FE]" strokeWidth={3} aria-hidden />
+        </span>
+      ) : (
+        <span className="mt-[1px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-white/[0.04]">
+          <Minus className="h-3 w-3 text-white/25" strokeWidth={3} aria-hidden />
+        </span>
+      )}
+      <span className={`text-[13.5px] leading-snug ${included ? "text-white/80" : "text-white/35"}`}>
+        <span className="sr-only">{included ? "Included: " : "Not included: "}</span>
+        {children}
+      </span>
+    </li>
+  );
+}
+
+/* -------------------- Plan comparison -------------------- */
+
+/**
+ * What the three plans differ on, as data — drawn twice: as the table on a wide
+ * screen, and inside each card on a phone, where a 4-column table does not fit.
+ * A cell is `true`/`false` (included or not) or a string (included, with detail).
+ */
+/* `PlanColumn`, not `PlanKey` — that name is already the display name
+   ("Free" | "Pro" | "Enterprise"). This one names a column of the data below. */
+type PlanColumn = "free" | "pro" | "ent";
+type Cell = boolean | string;
+
+const COMPARISON_ROWS: { label: string; free: Cell; pro: Cell; ent: Cell }[] = [
+  { label: "SmartGen and Prompt Optimizer", free: true, pro: true, ent: true },
+  { label: "Prompt history", free: "up to 5 entries", pro: "unlimited", ent: "unlimited" },
+  /* Per server/config/plans.js usageModes: Free tracks a monthly total only;
+     Pro and Enterprise also break usage down by section. */
+  { label: "Section-wise token usage", free: false, pro: true, ent: true },
+  { label: "Extra tokens", free: false, pro: "50,000 for ₹200", ent: "1,00,000 for ₹199" },
+  { label: "Email support", free: true, pro: true, ent: true },
+  { label: "Chat support", free: false, pro: true, ent: true },
+  { label: "Phone support", free: "9:00–18:00, Mon–Sun", pro: "9:00–18:00, Mon–Sun", ent: "24/7 dedicated" },
+  { label: "Team features", free: false, pro: false, ent: true },
+  { label: "Team members", free: false, pro: false, ent: true },
+];
+
+function ComparisonTable({
+  annual,
+  pricing,
+}: {
+  annual: boolean;
+  pricing: (p: PlanKey) => Pricing;
+}) {
   const cell = (v: Cell) =>
     typeof v === "boolean" ? (
       v ? (
-        <Check className="inline-block h-4 w-4" />
+        <span className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[#A855F7]/15">
+          <Check className="h-3.5 w-3.5 text-[#D8B4FE]" strokeWidth={3} aria-label="Included" />
+        </span>
       ) : (
-        <X className="inline-block h-4 w-4" />
+        <Minus className="inline-block h-4 w-4 text-white/20" aria-label="Not included" />
       )
     ) : (
-      <span className="text-[11px]">{v}</span>
+      <span className="text-[13px] text-white/75">{v}</span>
     );
 
   return (
-    /* `hidden md:block`, and no `overflow-x-auto` any more.
-       Below md the same facts are inside the cards (PlanFeatureList), so keeping
-       this here as well would print the entire comparison twice on a phone. The
-       horizontal scroller went with it: the table only renders at widths where
-       its 650px fits, so there is nothing left to scroll. */
-    <div className="mt-6 hidden md:block">
-      <table className="w-full min-w-[650px] text-center text-sm text-white">
-        <thead>
-          <tr className='text-[14px] font-["Inter"]'>
-            <th className="text-left font-normal"></th>
-            <th className="font-normal">Free</th>
-            <th className="font-normal">Pro</th>
-            <th className="font-normal">Enterprise</th>
-          </tr>
-        </thead>
+    /* md and up only — on a phone the same rows are inside each card. */
+    <section className="mt-24 hidden md:block" aria-labelledby="compare-heading">
+      <div className="text-center">
+        <h2 id="compare-heading" className="text-[28px] font-semibold tracking-[-0.02em]">
+          Compare plans
+        </h2>
+        <p className="mt-2 text-[14px] text-white/50">Every feature, side by side.</p>
+      </div>
 
-        <tbody>
-          {COMPARISON_ROWS.map((r) => (
-            <tr key={r.label} className="border-t border-white/10">
-              <td className='py-3 pr-4 text-left text-[12px] font-["Inter"] whitespace-nowrap'>
-                {r.label}
-              </td>
-              <td className="py-3 text-center">{cell(r.free)}</td>
-              <td className="py-3 text-center">{cell(r.pro)}</td>
-              <td className="py-3 text-center">{cell(r.ent)}</td>
+      <div className="mt-10 overflow-hidden rounded-[20px] border border-white/[0.09] bg-[#0B0B0E]">
+        <table className="w-full table-fixed border-collapse text-left">
+          <colgroup>
+            <col className="w-[34%]" />
+            <col />
+            <col className="bg-[#FF14EF]/[0.035]" />
+            <col />
+          </colgroup>
+          <thead>
+            <tr className="border-b border-white/[0.08]">
+              <th scope="col" className="px-6 py-5 text-[12px] font-medium uppercase tracking-[0.08em] text-white/40">
+                Features
+              </th>
+              {PLAN_ORDER.map((p) => (
+                <th key={p} scope="col" className="px-4 py-5 text-center">
+                  <div className="text-[15px] font-semibold text-white">{p}</div>
+                  <div className="mt-1 text-[12.5px] font-normal text-white/45">
+                    {INR(pricing(p).perMonth)} / month{annual && pricing(p).monthly > 0 ? ", billed yearly" : ""}
+                  </div>
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            <tr className="border-b border-white/[0.06]">
+              <th scope="row" className="px-6 py-4 text-[13.5px] font-normal text-white/80">
+                Monthly tokens
+              </th>
+              {PLAN_ORDER.map((p) => (
+                <td key={p} className="px-4 py-4 text-center text-[13.5px] font-semibold text-white">
+                  {PLAN_META[p].tokens}
+                </td>
+              ))}
+            </tr>
+            {COMPARISON_ROWS.map((r, i) => (
+              <tr key={r.label} className={i < COMPARISON_ROWS.length - 1 ? "border-b border-white/[0.06]" : ""}>
+                <th scope="row" className="px-6 py-4 text-[13.5px] font-normal text-white/80">
+                  {r.label}
+                </th>
+                <td className="px-4 py-4 text-center">{cell(r.free)}</td>
+                <td className="px-4 py-4 text-center">{cell(r.pro)}</td>
+                <td className="px-4 py-4 text-center">{cell(r.ent)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }

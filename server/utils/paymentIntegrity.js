@@ -274,6 +274,7 @@ module.exports = {
   BUYER_MESSAGES,
   readPaymentFields,
   verifySignature,
+  fetchOrder,
   resolvePaidOrder,
   assertOrderUnused,
 };

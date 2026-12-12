@@ -405,7 +405,7 @@ const {
 const { sendWorkSubmittedEmail } = require("../services/buyerEmail.service");
 const { sendEngagementStartedOnce } = require("../services/engagementEmail.service");
 // Accepts camelCase / snake_case / bare Razorpay callback field names.
-const { readPaymentFields } = require("../utils/paymentIntegrity");
+const { readPaymentFields, verifySignature, fetchOrder } = require("../utils/paymentIntegrity");
 // Same window the stale-request cron closes on, read the same way, so the
 // deadline promised in the email is the deadline actually enforced.
 const REQUEST_RESPONSE_DAYS = Number(process.env.REQUEST_RESPONSE_DAYS || 3);
@@ -1317,26 +1317,65 @@ router.post("/:dealId/verify-payment", requireAuth, blockIfSuspended, async (req
       return res.status(403).json({ success: false, error: "Only client can verify this payment" });
     }
 
-    // ✅ Signature verify
-    const expectedSignature = crypto
-      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-      .digest("hex");
+    /* Bound to THIS deal's order. The signature alone only proves Razorpay
+       issued the (order, payment) pair, so any signed pair the client held — a
+       ₹10 payment for something else — used to fund this deal, and replaying
+       the original pair after completion put the money back to HELD_BY_TOKUN. */
+    if (!deal.razorpayOrderId || String(razorpay_order_id || "") !== String(deal.razorpayOrderId)) {
+      return res.status(400).json({ success: false, error: "This payment does not belong to this deal" });
+    }
 
-    if (expectedSignature !== razorpay_signature) {
+    try {
+      verifySignature({
+        razorpayOrderId: razorpay_order_id,
+        razorpayPaymentId: razorpay_payment_id,
+        razorpaySignature: razorpay_signature,
+      });
+    } catch {
       return res.status(400).json({ success: false, error: "Invalid payment signature" });
     }
 
-    deal.razorpayOrderId = razorpay_order_id;
+    // The order as Razorpay sees it: actually paid, made for this deal, for
+    // the amount create-order charged.
+    const rzpOrder = await fetchOrder(razorpay_order_id);
+    const expectedPaise = Math.round(Number(deal.totalPayable || deal.amount) * 100);
+    if (
+      String(rzpOrder?.status) !== "paid" ||
+      String(rzpOrder?.notes?.kind || "") !== "HIRE_ESCROW" ||
+      String(rzpOrder?.notes?.dealId || "") !== String(deal._id) ||
+      Number(rzpOrder?.amount_paid || 0) !== expectedPaise
+    ) {
+      return res.status(400).json({ success: false, error: "Payment could not be verified for this deal" });
+    }
+
+    /* One verification per deal. Claimed on the signature field, which only
+       this route writes — the payment.captured webhook marks the deal PAID
+       without it, and when that wins the race this call must still run (it is
+       what records the transfer and notifies the freelancer), just without
+       resetting the funds state the webhook already set. */
+    const claim = await HireDeal.updateOne(
+      { _id: deal._id, razorpaySignature: { $in: [null, ""] } },
+      { $set: { razorpaySignature: razorpay_signature } }
+    );
+    if (claim.modifiedCount === 0) {
+      return res.json({ success: true, message: "Payment already verified", deal });
+    }
+
+    const paidByWebhook = deal.paymentStatus === "PAID";
+
     deal.razorpayPaymentId = razorpay_payment_id;
     deal.razorpaySignature = razorpay_signature;
-    deal.paymentStatus = "PAID";
-    deal.fundsStatus = "HELD_BY_TOKUN";
-    deal.status = "FUNDED";
-    deal.paidAt = new Date();
+    if (!paidByWebhook) {
+      deal.paymentStatus = "PAID";
+      deal.fundsStatus = "HELD_BY_TOKUN";
+      deal.status = "FUNDED";
+      deal.paidAt = new Date();
+    }
     // Razorpay won't hold the transfer past this, so every decision about this
-    // money has to happen before it.
-    deal.escrowExpiresAt = escrowExpiryFrom(deal.paidAt);
+    // money has to happen before it. The webhook does not set it.
+    if (!deal.escrowExpiresAt) {
+      deal.escrowExpiresAt = escrowExpiryFrom(deal.paidAt || new Date());
+    }
 
     // The transfer was attached to the Razorpay order so it already exists —
     // but its id is only knowable by asking, and without it we'd have no handle
@@ -1351,7 +1390,7 @@ router.post("/:dealId/verify-payment", requireAuth, blockIfSuspended, async (req
       const transferId = deal.routeLinkedAccountId
         ? transfersByAccount.get(String(deal.routeLinkedAccountId))
         : [...transfersByAccount.values()][0];
-      if (transferId) {
+      if (transferId && !deal.routeTransferId) {
         deal.routeTransferId = transferId;
         deal.routeTransferStatus = "on_hold";
         // What the hold actually carries. Recorded rather than re-derived,

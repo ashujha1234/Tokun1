@@ -92,7 +92,6 @@ const Razorpay = require("razorpay");
 const HireDeal = require("../models/HireDeal");
 const ServiceOrder = require("../models/ServiceOrder");
 const User = require("../models/User");
-const Wallet = require("../models/Wallet");
 const PlatformWallet = require("../models/PlatformWallet");
 const { releaseTransfer } = require("../utils/routeEscrow");
 const { reverseTransfer } = require("../utils/routePayouts");
@@ -149,8 +148,6 @@ const ORDER_KINDS = {
     releasedFundsStatus: "RELEASED_TO_FREELANCER",
     refundedFundsStatus: "REFUNDED_TO_CLIENT",
     commissionSource: "hire_escrow",
-    walletCredit: (sellerId, amount, order) =>
-      Wallet.creditHireEscrow(sellerId, amount, { dealId: order._id, dealTitle: order.title }),
   },
   service: {
     model: ServiceOrder,
@@ -162,11 +159,6 @@ const ORDER_KINDS = {
     releasedFundsStatus: "RELEASED_TO_SELLER",
     refundedFundsStatus: "REFUNDED_TO_BUYER",
     commissionSource: "service_purchase",
-    walletCredit: (sellerId, amount, order) =>
-      Wallet.creditServiceSale(sellerId, amount, {
-        orderId: order._id,
-        serviceTitle: order.serviceTitle,
-      }),
   },
 };
 
@@ -354,6 +346,16 @@ async function settleEscrow(orderKind, orderId, opts = {}) {
       );
     }
 
+    /* Money only moves through Route. Without a transfer there is nothing to
+       pay the seller from — this used to credit the internal Wallet instead,
+       which paid twice once the hold settled. */
+    if (paysSellerAnything && !hasTransfer) {
+      throw new EscrowNotSettleableError(
+        "This booking has no Razorpay Route transfer on record, so the seller cannot be paid from here. Release it from the Razorpay dashboard.",
+        "route_transfer_missing"
+      );
+    }
+
     // p = 0 with a Route transfer: reverse_all does the reversal and the refund
     // in one call, so there's no window where the transfer is reversed but the
     // buyer hasn't been paid back. Everything else reverses explicitly below.
@@ -381,8 +383,11 @@ async function settleEscrow(orderKind, orderId, opts = {}) {
        can be owed more than the hold carries, and asking Razorpay to reverse a
        negative amount is not a thing. */
     const reverseAmount = +Math.max(0, heldAmount - split.sellerPayout).toFixed(2);
-    if (hasTransfer && paysSellerAnything && !fullRefund && reverseAmount > 0) {
+    // Once only: a later step failing reverts the claim and the settlement is
+    // retried, and a second reversal would take the money out twice.
+    if (hasTransfer && paysSellerAnything && !fullRefund && reverseAmount > 0 && !claimed.commissionReversedAt) {
       await reverseTransfer(claimed.routeTransferId, reverseAmount);
+      await kind.model.updateOne({ _id: orderId }, { $set: { commissionReversedAt: new Date() } });
     }
 
     if (refundsAnything) {
@@ -399,48 +404,21 @@ async function settleEscrow(orderKind, orderId, opts = {}) {
     }
 
     if (paysSellerAnything) {
-      if (hasTransfer) {
-        // Whatever survived the reversal above is exactly the seller's share.
-        await releaseTransfer(claimed.routeTransferId);
+      // Whatever survived the reversal above is exactly the seller's share.
+      await releaseTransfer(claimed.routeTransferId);
 
-        /* Legacy orders only.
-           An order funded after the escrow started holding the whole payment
-           can always pay the seller out of the hold, so this is 0 and nothing
-           happens. Orders funded BEFORE that hold only the seller's
-           post-commission share — ₹2,850 of a ₹3,000 deal — and a ruling wholly
-           in their favour owes them the full ₹3,000.
-
-           That ₹150 gap cannot be sent over Route. The obvious call is a direct
-           transfer from our balance to their linked account, and it answers:
-
-             POST /v1/transfers { account: acc_…, amount: … }
-             → "This feature is not enabled for this merchant."
-
-           Transfers from account balance are a separately-gated feature, unlike
-           the payment-linked transfers everything else here uses. So for these
-           older orders the remainder goes to the seller's Tokun wallet, which
-           they can withdraw from. New orders never reach this. */
-        const topUp = +Math.max(0, split.sellerPayout - heldAmount).toFixed(2);
-        if (topUp > 0) {
-          try {
-            await kind.walletCredit(claimed[kind.sellerField], topUp, claimed);
-            console.log(
-              `[Settlement] legacy hold on ${orderKind} ${orderId}: ₹${topUp} credited to the ` +
-                `seller's Tokun wallet (the Route hold could only carry ₹${heldAmount}).`
-            );
-          } catch (topUpErr) {
-            // Loud, but not fatal: the seller already has everything the hold
-            // could carry, and this remainder is recoverable by hand.
-            console.error(
-              `SETTLEMENT TOP-UP FAILED — ${orderKind} ${orderId}: ₹${topUp} was not credited.`,
-              topUpErr.message
-            );
-          }
-        }
-      } else {
-        // Booked before Route escrow shipped — that money really is in the
-        // internal ledger, so it settles the old way.
-        await kind.walletCredit(claimed[kind.sellerField], split.sellerPayout, claimed);
+      /* Legacy orders only: funded before the hold carried the whole payment,
+         so the hold is short of a ruling wholly in the seller's favour. Route
+         cannot send the gap (transfers from account balance are not enabled on
+         this merchant), and the internal wallet is no longer used, so it is
+         flagged for a manual payout. New orders hold the full amount and never
+         reach this. */
+      const topUp = +Math.max(0, split.sellerPayout - heldAmount).toFixed(2);
+      if (topUp > 0) {
+        console.error(
+          `SETTLEMENT SHORTFALL — ${orderKind} ${orderId}: the Route hold carried ₹${heldAmount}, ` +
+            `the seller is owed ₹${split.sellerPayout}. Pay the ₹${topUp} difference by hand.`
+        );
       }
     }
   } catch (err) {

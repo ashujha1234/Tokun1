@@ -8,10 +8,10 @@
 
 const HireDeal = require("../models/HireDeal");
 const User = require("../models/User");
-const Wallet = require("../models/Wallet");
 const PlatformWallet = require("../models/PlatformWallet");
 const { releaseTransfer } = require("../utils/routeEscrow");
 const { reverseTransfer } = require("../utils/routePayouts");
+const { alertEscrowTransferMissing } = require("./adminAlertEmail.service");
 const { logActivity, SYSTEM_ACTOR } = require("../utils/activityLogger");
 
 class EscrowAlreadyReleasedError extends Error {
@@ -66,45 +66,58 @@ async function releaseEscrowToFreelancer(dealId, releasedBy, actor = null) {
     // telling Razorpay to let it go — it then settles to the freelancer's
     // linked account on that account's own schedule.
     //
-    // Deals funded before Route escrow shipped have no transfer to release;
-    // their money genuinely is sitting in the Wallet ledger, so they keep
-    // settling the old way. New deals never take this branch.
-    let wallet = null;
+    // No transfer id means we cannot release anything safely. This used to
+    // credit the internal Wallet instead, but a deal funded through Route can
+    // reach here without its id (the payment.captured webhook marks it paid
+    // before verify-payment stores the transfer), and the hold still settles
+    // later — so the freelancer was paid twice. Refuse, alert the admins once,
+    // and let the catch below put the deal back for the next run.
 
-    if (deal.routeTransferId) {
-      /* Take Tokun's commission out of the hold before letting the rest go.
-
-         The hold now carries the FULL amount the client paid, not the
-         freelancer's post-commission share — that's what makes a dispute
-         decided in the freelancer's favour payable. The trade is that on a
-         normal, undisputed completion the commission has to be reversed back
-         to our balance here, because it's sitting inside the freelancer's
-         transfer.
-
-         Deals funded before that change hold freelancerAmount already, so
-         routeHeldAmount is 0 on them and nothing is reversed — their
-         commission never entered the transfer in the first place. */
-      const held = Number(deal.routeHeldAmount || 0);
-      const commission = Number(deal.platformFee || 0) + Number(deal.clientFee || 0);
-      const toReverse = +Math.min(commission, Math.max(0, held - Number(deal.freelancerAmount || 0))).toFixed(2);
-
-      if (toReverse > 0) {
-        await reverseTransfer(deal.routeTransferId, toReverse);
+    if (!deal.routeTransferId) {
+      if (!deal.transferMissingAlertedAt) {
+        await HireDeal.updateOne({ _id: deal._id }, { $set: { transferMissingAlertedAt: now } });
+        alertEscrowTransferMissing({
+          orderTitle: deal.title,
+          orderId: deal._id,
+          orderKind: "hire",
+          amount: Number(deal.freelancerAmount || 0),
+        }).catch((e) => console.error("alertEscrowTransferMissing failed (hire):", e));
       }
-
-      await releaseTransfer(deal.routeTransferId);
-      await HireDeal.updateOne(
-        { _id: deal._id },
-        { $set: { routeTransferStatus: "released", transferReleasedAt: now, routeTransferError: "" } }
-      );
-      deal.routeTransferStatus = "released";
-      deal.transferReleasedAt = now;
-    } else {
-      wallet = await Wallet.creditHireEscrow(deal.freelancerId, deal.freelancerAmount, {
-        dealId: deal._id,
-        dealTitle: deal.title,
-      });
+      throw new Error("route_transfer_missing");
     }
+
+    /* Take Tokun's commission out of the hold before letting the rest go.
+
+       The hold now carries the FULL amount the client paid, not the
+       freelancer's post-commission share — that's what makes a dispute
+       decided in the freelancer's favour payable. The trade is that on a
+       normal, undisputed completion the commission has to be reversed back
+       to our balance here, because it's sitting inside the freelancer's
+       transfer.
+
+       Deals funded before that change hold freelancerAmount already, so
+       routeHeldAmount is 0 on them and nothing is reversed — their
+       commission never entered the transfer in the first place. */
+    const held = Number(deal.routeHeldAmount || 0);
+    const commission = Number(deal.platformFee || 0) + Number(deal.clientFee || 0);
+    const toReverse = +Math.min(commission, Math.max(0, held - Number(deal.freelancerAmount || 0))).toFixed(2);
+
+    /* Reverse once only. If releaseTransfer below fails, the catch puts the
+       deal back to HELD_BY_TOKUN and the cron retries — and without this
+       flag each retry took the commission out of the hold again. The flag
+       survives the revert because the catch does not touch it. */
+    if (toReverse > 0 && !deal.commissionReversedAt) {
+      await reverseTransfer(deal.routeTransferId, toReverse);
+      await HireDeal.updateOne({ _id: deal._id }, { $set: { commissionReversedAt: new Date() } });
+    }
+
+    await releaseTransfer(deal.routeTransferId);
+    await HireDeal.updateOne(
+      { _id: deal._id },
+      { $set: { routeTransferStatus: "released", transferReleasedAt: now, routeTransferError: "" } }
+    );
+    deal.routeTransferStatus = "released";
+    deal.transferReleasedAt = now;
 
     try {
       // Earnings only — both fees net of GST. The tax on them is recorded
@@ -163,7 +176,7 @@ async function releaseEscrowToFreelancer(dealId, releasedBy, actor = null) {
       },
     });
 
-    return { deal, wallet };
+    return { deal, wallet: null };
   } catch (err) {
     // The release itself failed after we already claimed the deal — revert the
     // claim so it's retryable instead of leaving the deal stuck "released" with

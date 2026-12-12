@@ -2103,6 +2103,25 @@ const creditWalletTopup = async ({ userId, amount, topupId, razorpayPaymentId, m
 };
 
 // ══════════════════════════════════════════════════════════════
+// Switched off: top-ups, withdrawals, and the unauthenticated balance lookup
+// ══════════════════════════════════════════════════════════════
+// Money moves only through Razorpay Route: buyers pay at checkout and the
+// seller's share is held and released on their linked account. The wallet is
+// hidden in the UI, but these endpoints still took real top-ups and queued
+// withdrawals against a balance nothing should be adding to, and
+// /balance/:userId showed anyone's transactions without a login. Registered
+// ahead of the handlers below, so those are never reached.
+const walletDisabled = (_req, res) =>
+  res.status(410).json({
+    success: false,
+    error: "wallet_disabled",
+    message: "The Tokun wallet is not in use. Payments and payouts go through Razorpay.",
+  });
+router.all("/add-fund/*", walletDisabled);
+router.all("/withdraw/request", walletDisabled);
+router.get("/balance/:userId", walletDisabled);
+
+// ══════════════════════════════════════════════════════════════
 // GET /api/wallet/balance
 // ══════════════════════════════════════════════════════════════
 router.get("/balance", requireAuth, async (req, res) => {
