@@ -24,7 +24,14 @@ const {
   resolvePaidOrder,
   assertOrderUnused,
 } = require("../utils/paymentIntegrity");
-const { promptUnavailableReason } = require("../utils/promptVisibility");
+const { promptUnavailableReason, PUBLIC_PROMPT_PROJECTION } = require("../utils/promptVisibility");
+
+/* Cart responses go to someone who has NOT bought these prompts yet. A bare
+   populate("items.prompt") returned the whole document — promptText, the code
+   assets and their blob URLs — so adding any paid prompt to a cart handed over
+   its content for free. Only /verify, which runs after payment and writes the
+   buyer's snapshot, loads the full document. */
+const CART_PROMPT_POPULATE = { path: "items.prompt", select: PUBLIC_PROMPT_PROJECTION };
 const ledger = require("../utils/ledger");
 const {
   getSellerLinkedAccountId,
@@ -57,10 +64,19 @@ const CommissionRebate = require("../models/CommissionRebate");
 router.post("/add/:promptId", requireAuth, async (req, res) => {
   try {
     const { promptId } = req.params;
+    if (!mongoose.isValidObjectId(promptId)) {
+      return res.status(400).json({ success: false, error: "invalid_prompt_id" });
+    }
     const prompt = await Prompt.findById(promptId);
 
     if (!prompt) {
       return res.status(404).json({ success: false, error: "prompt_not_found" });
+    }
+
+    // A seller buying their own listing is self-dealing on sales counts,
+    // ratings and referral credit, never a real purchase.
+    if (String(prompt.userId) === String(req.user._id)) {
+      return res.status(400).json({ success: false, error: "cannot_buy_own_prompt" });
     }
 
     /* Deleted, flagged by a report, or not cleared by the media check — the
@@ -106,7 +122,7 @@ router.post("/add/:promptId", requireAuth, async (req, res) => {
     await cart.save();
 
     // repopulate prompts and filter deleted
-    cart = await Cart.findById(cart._id).populate("items.prompt");
+    cart = await Cart.findById(cart._id).populate(CART_PROMPT_POPULATE);
     cart.items = cart.items.filter((i) => i.prompt && !i.prompt.deleted);
     await cart.save();
 
@@ -141,7 +157,7 @@ router.post("/add/:promptId", requireAuth, async (req, res) => {
 // GET /api/cart
 router.get("/", requireAuth, async (req, res) => {
   try {
-    let cart = await Cart.findOne({ user: req.user._id }).populate("items.prompt");
+    let cart = await Cart.findOne({ user: req.user._id }).populate(CART_PROMPT_POPULATE);
 
     if (!cart) {
       return res.json({
@@ -319,7 +335,7 @@ router.delete("/remove/:promptId", requireAuth, async (req, res) => {
 // POST /api/cart/checkout
 router.post("/checkout", requireAuth, blockIfSuspended, blockOrgTeamMemberPurchase, async (req, res) => {
   try {
-    let cart = await Cart.findOne({ user: req.user._id }).populate("items.prompt");
+    let cart = await Cart.findOne({ user: req.user._id }).populate(CART_PROMPT_POPULATE);
     if (!cart || cart.items.length === 0) {
       return res.status(400).json({ success: false, error: "cart_empty" });
     }

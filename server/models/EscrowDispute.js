@@ -47,6 +47,9 @@ const EscrowDisputeSchema = new mongoose.Schema(
     sellerAmount: { type: Number, required: true },
 
     raisedBy: { type: String, enum: ["buyer", "seller", "admin"], required: true },
+    // The order's status when the dispute opened, so withdrawing it can put the
+    // order back where it was instead of always to IN_PROGRESS.
+    statusBeforeDispute: { type: String, default: "" },
     reason: { type: String, default: "", maxlength: 2000 },
 
     /*  OPEN          — client cancelled, seller hasn't claimed a share yet

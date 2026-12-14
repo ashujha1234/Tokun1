@@ -350,6 +350,16 @@ const path = require("path");
 const fs = require("fs");
 const User = require("../models/User");
 const router = express.Router();
+
+/* A malformed :dealId is the caller's mistake. Each handler catches its own
+   errors, so the CastError used to come back as a 500 (some with Mongoose's
+   raw message). Checked once here for every route that takes the param. */
+router.param("dealId", (req, res, next, id) => {
+  if (!require("mongoose").isValidObjectId(id)) {
+    return res.status(400).json({ success: false, error: "invalid_deal_id" });
+  }
+  next();
+});
 const Wallet = require("../models/Wallet");
 const PlatformWallet = require("../models/PlatformWallet");
 const { requireAuth, blockIfSuspended } = require("../utils/auth");
@@ -626,7 +636,7 @@ router.post("/create-proposal", requireAuth, blockIfSuspended, async (req, res) 
       description: description || "",
       // Only blobName-bearing descriptors survive normalisation, so a client
       // can't get an arbitrary URL stored as if it were an uploaded file.
-      briefAttachments: normalizeBriefAttachments(briefAttachments),
+      briefAttachments: normalizeBriefAttachments(briefAttachments, req.user._id),
       // Fixed now, at proposal time, so neither side can change the terms once
       // the money is in escrow. Hire deals were uncapped before this: a client
       // could send the same project back indefinitely while the freelancer's
@@ -1146,6 +1156,209 @@ router.post("/:dealId/accept", requireAuth, async (req, res) => {
   }
 });
 
+/* Posts a message into the deal's chat as `senderId` and pushes it live, the
+   same shape the socket send-message path emits. */
+async function postDealMessage(req, deal, senderId, text) {
+  const message = await Message.create({
+    conversationId: deal.chatId,
+    sender: senderId,
+    text,
+    readBy: [senderId],
+  });
+  try {
+    const io = req.app.get("io");
+    if (io && deal.chatId) {
+      io.to(String(deal.chatId)).emit("new-message", {
+        _id: message._id,
+        conversationId: String(deal.chatId),
+        clientId: null,
+        sender: String(senderId),
+        text,
+        createdAt: message.createdAt,
+        deliveredTo: [],
+        readBy: [String(senderId)],
+      });
+    }
+  } catch (e) {
+    console.error("deal message broadcast failed:", e?.message);
+  }
+  return message;
+}
+
+// ─── COUNTER OFFER (freelancer proposes different terms) ────────────────────────
+router.post("/:dealId/counter", requireAuth, blockIfSuspended, async (req, res) => {
+  try {
+    const deal = await HireDeal.findById(req.params.dealId);
+    if (!deal) return res.status(404).json({ success: false, error: "Hire deal not found" });
+    if (String(deal.freelancerId) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, error: "Only the creator can send a counter offer" });
+    }
+    if (deal.status !== "PENDING_ACCEPTANCE") {
+      return res.status(400).json({ success: false, error: "This proposal is already processed" });
+    }
+    if (deal.counterOffer?.status === "PENDING") {
+      return res.status(409).json({ success: false, error: "counter_pending", message: "Your counter offer is still waiting for a reply." });
+    }
+
+    const budget = Number(req.body?.newBudget ?? req.body?.budget);
+    if (!Number.isFinite(budget) || budget <= 0) {
+      return res.status(400).json({ success: false, error: "invalid_budget", message: "Enter a budget greater than zero." });
+    }
+    const targetDate = req.body?.newTargetDate ?? req.body?.targetDate;
+    const dateCheck = validateTargetDate(targetDate);
+    if (!dateCheck.ok) {
+      return res.status(400).json({ success: false, error: dateCheck.error, message: dateCheck.message });
+    }
+    const explanation = String(req.body?.explanation || "").trim().slice(0, 1000);
+
+    deal.counterOffer = {
+      budget,
+      targetDate: targetDate ? new Date(targetDate) : null,
+      explanation,
+      status: "PENDING",
+      proposedAt: new Date(),
+      respondedAt: null,
+    };
+    await deal.save();
+
+    await postDealMessage(
+      req,
+      deal,
+      req.user._id,
+      `COUNTER_CARD::${JSON.stringify({
+        hireDealId: String(deal._id),
+        dealId: String(deal._id),
+        newBudget: budget,
+        newTargetDate: targetDate || null,
+        explanation,
+        originalBudget: deal.amount,
+        originalTargetDate: deal.deliveryDate || null,
+        status: "PENDING",
+      })}`
+    );
+
+    await Notification.create({
+      senderId: req.user._id,
+      senderName: req.user.name,
+      receiverUserId: deal.clientId,
+      type: "HIRE_COUNTER_OFFER",
+      hireDealId: deal._id,
+      chatId: deal.chatId,
+      amount: budget,
+      message: `${req.user.name || "The creator"} sent a counter offer of ₹${budget.toLocaleString("en-IN")} for "${deal.title}".`,
+    }).catch((e) => console.error("counter notification failed:", e?.message));
+
+    return res.json({ success: true, deal });
+  } catch (err) {
+    console.error("counter offer error:", err);
+    return res.status(500).json({ success: false, error: "Failed to send counter offer" });
+  }
+});
+
+// ─── RESPOND TO A COUNTER OFFER (client accepts or declines) ────────────────────
+router.post("/:dealId/counter/respond", requireAuth, async (req, res) => {
+  try {
+    const action = String(req.body?.action || "");
+    if (!["accept", "decline"].includes(action)) {
+      return res.status(400).json({ success: false, error: "action must be accept or decline" });
+    }
+
+    const deal = await HireDeal.findById(req.params.dealId);
+    if (!deal) return res.status(404).json({ success: false, error: "Hire deal not found" });
+    if (String(deal.clientId) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, error: "Only the client can answer a counter offer" });
+    }
+    if (deal.status !== "PENDING_ACCEPTANCE" || deal.counterOffer?.status !== "PENDING") {
+      return res.status(400).json({ success: false, error: "no_pending_counter", message: "There's no counter offer waiting for a reply." });
+    }
+
+    if (action === "decline") {
+      const claimed = await HireDeal.updateOne(
+        { _id: deal._id, "counterOffer.status": "PENDING" },
+        { $set: { "counterOffer.status": "DECLINED", "counterOffer.respondedAt": new Date() } }
+      );
+      if (!claimed.modifiedCount) return res.status(409).json({ success: false, error: "no_pending_counter" });
+      await postDealMessage(
+        req,
+        deal,
+        req.user._id,
+        `❌ Declined the counter offer of ₹${Number(deal.counterOffer.budget).toLocaleString("en-IN")}.`
+      );
+      return res.json({ success: true, deal: await HireDeal.findById(deal._id) });
+    }
+
+    /* Accept: the counter's terms become the deal's terms, priced by the same
+       split a new proposal uses, and the deal moves straight to payment — the
+       freelancer proposed these terms, so they have already agreed to them.
+       The freelancer must still be able to receive a payout. */
+    const payoutReady = await checkPayoutReady(deal.freelancerId, "buyer");
+    if (!payoutReady.ok) {
+      return res.status(409).json({ success: false, error: payoutReady.error, reason: payoutReady.reason, message: payoutReady.message });
+    }
+
+    const amount = Number(deal.counterOffer.budget);
+    const split = transactionSplit(amount, SERVICE_COMMISSION_PERCENT);
+    const update = {
+      amount,
+      platformFee: split.seller.commission,
+      platformFeeGst: split.seller.commissionGst,
+      freelancerAmount: split.seller.netToSeller,
+      clientFee: split.buyer.platformFee,
+      clientFeeGst: split.buyer.platformFeeGst,
+      totalPayable: split.buyer.totalPayable,
+      status: "ACCEPTED_WAITING_PAYMENT",
+      acceptedAt: new Date(),
+      "counterOffer.status": "ACCEPTED",
+      "counterOffer.respondedAt": new Date(),
+    };
+    if (deal.counterOffer.targetDate) update.deliveryDate = deal.counterOffer.targetDate;
+
+    // Claimed on PENDING_ACCEPTANCE + PENDING so a double click applies once.
+    const updated = await HireDeal.findOneAndUpdate(
+      { _id: deal._id, status: "PENDING_ACCEPTANCE", "counterOffer.status": "PENDING" },
+      { $set: update },
+      { new: true }
+    );
+    if (!updated) return res.status(409).json({ success: false, error: "no_pending_counter" });
+
+    await postDealMessage(req, updated, req.user._id, `✅ Accepted the counter offer — ₹${amount.toLocaleString("en-IN")}.`);
+    // The same card the freelancer's own accept produces, so the client gets
+    // the payment button at the new amount.
+    const freelancer = await User.findById(updated.freelancerId).select("name").lean();
+    await postDealMessage(
+      req,
+      updated,
+      updated.freelancerId,
+      `HIRE_ACCEPTED::${JSON.stringify({
+        hireDealId: String(updated._id),
+        dealId: String(updated._id),
+        title: updated.title,
+        budget: updated.amount,
+        amount: updated.amount,
+        targetDate: updated.deliveryDate,
+        status: "ACCEPTED",
+        message: `Counter offer accepted. ${freelancer?.name || "The creator"} will start once payment is made.`,
+      })}`
+    );
+
+    await Notification.create({
+      senderId: req.user._id,
+      senderName: req.user.name,
+      receiverUserId: updated.freelancerId,
+      type: "HIRE_COUNTER_ACCEPTED",
+      hireDealId: updated._id,
+      chatId: updated.chatId,
+      amount,
+      message: `${req.user.name || "The client"} accepted your counter offer of ₹${amount.toLocaleString("en-IN")}.`,
+    }).catch((e) => console.error("counter accept notification failed:", e?.message));
+
+    return res.json({ success: true, deal: updated });
+  } catch (err) {
+    console.error("counter respond error:", err);
+    return res.status(500).json({ success: false, error: "Failed to answer counter offer" });
+  }
+});
+
 // ─── CANCEL / DECLINE (pre-payment only) ────────────────────────────────────────
 router.post("/:dealId/cancel", requireAuth, async (req, res) => {
   try {
@@ -1168,11 +1381,35 @@ router.post("/:dealId/cancel", requireAuth, async (req, res) => {
         error: "Deal can only be cancelled before payment. Use the refund flow once funded.",
       });
     }
-    if (deal.paymentStatus !== "NOT_PAID") {
+    /* ORDER_CREATED means checkout was opened, not that money moved — a client
+       who closed the payment sheet used to be stuck with a deal they could no
+       longer cancel. Razorpay is asked first, so a payment that did go through
+       is never cancelled out from under it. */
+    if (deal.paymentStatus === "ORDER_CREATED" && deal.razorpayOrderId) {
+      let rzpStatus = "";
+      try {
+        rzpStatus = String((await fetchOrder(deal.razorpayOrderId))?.status || "");
+      } catch {
+        return res.status(502).json({ success: false, error: "payment_status_unavailable" });
+      }
+      if (rzpStatus === "paid") {
+        return res.status(400).json({
+          success: false,
+          error: "Deal has already been paid for — cancellation isn't available anymore.",
+        });
+      }
+    } else if (deal.paymentStatus !== "NOT_PAID") {
       return res.status(400).json({
         success: false,
         error: "Deal has already been paid for — cancellation isn't available anymore.",
       });
+    }
+
+    /* Detach the abandoned order so a late payment on it can't fund this
+       cancelled deal (the webhook finds deals by razorpayOrderId). */
+    if (deal.paymentStatus === "ORDER_CREATED") {
+      deal.razorpayOrderId = undefined;
+      deal.paymentStatus = "NOT_PAID";
     }
 
     deal.status = "CANCELLED";
@@ -1584,7 +1821,8 @@ router.get("/:dealId", requireAuth, async (req, res) => {
     // always returned this; hire deals only gained a cap alongside it.
     return res.json({
       success: true,
-      deal: { ...deal.toObject(), accessItems },
+      // toJSON, not toObject: it is what strips file storage paths from deliverables.
+      deal: { ...deal.toJSON(), accessItems },
       revisionState: getRevisionState(deal),
     });
   } catch (err) {
@@ -1749,11 +1987,17 @@ router.post("/:dealId/submit-work", requireAuth, async (req, res) => {
       }
 
       if (!d?.url) continue;
+      /* Only a file this deal's own upload route produced. The download route
+         mints a SAS for whatever blobName is stored, so a made-up one pointed
+         it at any file in the shared work container. */
+      if (!String(d.blobName || "").startsWith(`hire/${deal._id}/`)) {
+        return res.status(400).json({ success: false, error: "invalid_deliverable" });
+      }
       normalizedDeliverables.push({
         kind: "file",
         provider: "",
         url: d.url,
-        blobName: d.blobName || "",
+        blobName: d.blobName,
         name: d.name || d.description || "Work file",
         description: d.description || d.name || "Work file",
         size: d.size || 0,

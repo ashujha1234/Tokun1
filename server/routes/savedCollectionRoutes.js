@@ -15,6 +15,10 @@ const PROMPT_REF_POPULATE = [
   { path: "userId", select: "name" },
 ];
 const SavedCollection = require("../models/SavedCollection");
+const Smartgen = require("../models/Smartgen");
+const PromptOptimizer = require("../models/PromptOptimizer");
+const Prompt = require("../models/Prompt");
+const User = require("../models/User");
 
 /* The sections that exist, and the model each one's refs point at.
 
@@ -62,6 +66,20 @@ router.post("/", requireAuth, async (req, res) => {
     // ✅ Validate ObjectId
     if (!refId || !mongoose.Types.ObjectId.isValid(refId)) {
       return res.status(400).json({ success: false, error: "invalid_refId" });
+    }
+
+    /* The thing being saved must exist, and history items must be the caller's
+       own. SmartGen and optimizer entries are private history; any id used to
+       be accepted and then populated in full on GET, so saving someone else's
+       optimizer id returned their prompts. */
+    const owns = {
+      smartgen: () => Smartgen.exists({ _id: refId, userId: req.user._id }),
+      promptOptimizer: () => PromptOptimizer.exists({ _id: refId, createdBy: req.user._id }),
+      prompt: () => Prompt.exists({ _id: refId, deleted: { $ne: true } }),
+      creator: () => User.exists({ _id: refId }),
+    };
+    if (!(await owns[section]())) {
+      return res.status(404).json({ success: false, error: "item_not_found" });
     }
 
     // Find or create user's saved collection
@@ -177,14 +195,19 @@ router.get("/", requireAuth, async (req, res) => {
   try {
     const savedCollection = await SavedCollection.findOne({ userId: req.user._id })
       // populate smartgen directItems
+      /* History refs only resolve to the caller's own documents (`match`), so an
+         entry saved before POST checked ownership comes back null, not as
+         someone else's prompts. */
       .populate({
         path: "sections.smartgen.directItems.ref",
         model: "Smartgen",
+        match: { userId: req.user._id },
       })
       // populate smartgen collections.items
       .populate({
         path: "sections.smartgen.collections.items.ref",
         model: "Smartgen",
+        match: { userId: req.user._id },
       })
       /* Prompt refs, WITHOUT promptText.
 
@@ -212,11 +235,13 @@ router.get("/", requireAuth, async (req, res) => {
        .populate({
         path: "sections.promptOptimizer.directItems.ref",
         model: "PromptOptimizer",
+        match: { createdBy: req.user._id },
       })
       // populate prompt collections.items
       .populate({
         path: "sections.promptOptimizer.collections.items.ref",
         model: "PromptOptimizer",
+        match: { createdBy: req.user._id },
       })
       /* Saved creators. Name and photo only — see SAVED_CREATOR_FIELDS. The
          card links to their profile, which is where everything else about them

@@ -10,23 +10,23 @@ const sentColor: Record<string, string> = { positive: "#4ade80", neutral: "#facc
 const statusColor: Record<string, string> = { pending: "#facc15", reviewed: "#60a5fa", resolved: "#4ade80" };
 
 export default function MyFeedbackPage() {
-  const { user } = useAuth() as any;
+  const { user, token } = useAuth() as any;
   const [email, setEmail] = useState(user?.email || "");
   const [submitted, setSubmitted] = useState(false);
   const [feedbacks, setFeedbacks] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  /* Takes the address explicitly rather than reading state, so the auto-fetch
-     below can pass the logged-in user's email without waiting a render for
-     setEmail to land. */
-  const fetchMyFeedback = async (addressArg?: string, e?: React.FormEvent) => {
-    e?.preventDefault();
-    const address = (addressArg ?? email).trim();
-    if (!address) { setError("Enter your email"); return; }
+  /* Signed-in only, and always the account's own email: the server now reads
+     the address from the session. It used to take any ?email=, so anyone could
+     read anyone's feedback by typing their address. */
+  const fetchMyFeedback = async () => {
+    if (!token) return;
     setError(""); setLoading(true); setSubmitted(false);
     try {
-      const res = await fetch(`${API_BASE}/api/feedback/my?email=${encodeURIComponent(address)}`);
+      const res = await fetch(`${API_BASE}/api/feedback/my`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       const data = await res.json();
       if (data.success) { setFeedbacks(data.feedbacks); setSubmitted(true); }
       else setError("Could not fetch feedback.");
@@ -40,11 +40,11 @@ export default function MyFeedbackPage() {
      fetches it on arrival. The comment here used to say "auto-fetch" while the
      code only filled the input. */
   useEffect(() => {
-    if (!user?.email) return;
+    if (!user?.email || !token) return;
     setEmail(user.email);
-    fetchMyFeedback(user.email);
+    fetchMyFeedback();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.email]);
+  }, [user?.email, token]);
 
   return (
     <div style={{ minHeight: "100vh", background: "#07080A", color: "#fff", fontFamily: "Inter, sans-serif" }}>
@@ -70,7 +70,7 @@ export default function MyFeedbackPage() {
             </span>
             <button
               type="button"
-              onClick={() => fetchMyFeedback(user.email)}
+              onClick={() => fetchMyFeedback()}
               disabled={loading}
               style={{
                 padding: "6px 14px", background: "rgba(255,255,255,0.06)",
@@ -83,26 +83,17 @@ export default function MyFeedbackPage() {
             </button>
           </div>
         ) : (
-        <form onSubmit={(e) => fetchMyFeedback(undefined, e)} style={{ display: "flex", gap: 10, marginBottom: 32 }}>
-          <input
-            type="email"
-            value={email}
-            onChange={e => setEmail(e.target.value)}
-            placeholder="Enter your email"
-            style={{
-              flex: 1, padding: "11px 16px", background: "rgba(255,255,255,0.06)",
-              border: "1px solid rgba(255,255,255,0.12)", borderRadius: 12, color: "#fff",
-              fontSize: 14, outline: "none", fontFamily: "inherit",
-            }}
-          />
-          <button type="submit" disabled={loading} style={{
-            padding: "11px 24px", background: "linear-gradient(135deg,#7c3aed,#2563eb)",
-            border: "none", borderRadius: 12, color: "#fff", fontWeight: 700, fontSize: 14,
-            cursor: loading ? "not-allowed" : "pointer", opacity: loading ? 0.7 : 1, whiteSpace: "nowrap",
+        <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 32, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 14, color: "rgba(255,255,255,0.55)" }}>
+            Log in to see the feedback you've sent.
+          </span>
+          <a href="/login?next=/my-feedback" style={{
+            padding: "9px 20px", background: "linear-gradient(135deg,#7c3aed,#2563eb)",
+            borderRadius: 12, color: "#fff", fontWeight: 700, fontSize: 14, textDecoration: "none",
           }}>
-            {loading ? "Loading…" : "View Feedback"}
-          </button>
-        </form>
+            Log in
+          </a>
+        </div>
         )}
 
         {error && <p style={{ color: "#f87171", fontSize: 13, marginBottom: 16 }}>⚠ {error}</p>}

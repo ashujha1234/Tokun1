@@ -22,7 +22,7 @@ const PLAN_CARD_CONTENT = {
     extras: [
       { label: "Extra Tokens Feature", value: "Yes" },
       { label: "No. of Extra Tokens", value: "50,000" },
-      { label: "Extra Token Price", value: "₹200" },
+      { label: "Extra Token Price", value: "₹400" },
     ],
   },
   enterprise: {
@@ -33,7 +33,7 @@ const PLAN_CARD_CONTENT = {
     extras: [
       { label: "Extra Tokens Feature", value: "Yes" },
       { label: "No. of Extra Tokens", value: "100,000" },
-      { label: "Extra Token Price", value: "₹199" },
+      { label: "Extra Token Price", value: "₹799" },
     ],
   },
 };

@@ -43,15 +43,18 @@ async function releaseServiceEscrowToSeller(orderId, releasedBy, actor = null) {
     claimUpdate.autoReleasedAt = now;
   }
 
+  // new:false: the pre-claim status is what a failed release restores.
   const order = await ServiceOrder.findOneAndUpdate(
     { _id: orderId, fundsStatus: "HELD_BY_TOKUN" },
     { $set: claimUpdate },
-    { new: true }
+    { new: false }
   );
 
   if (!order) {
     throw new ServiceEscrowAlreadyReleasedError();
   }
+  const priorStatus = order.status;
+  Object.assign(order, claimUpdate);
 
   try {
     // The money is held by Razorpay as an on_hold transfer, so "release" means
@@ -157,7 +160,8 @@ async function releaseServiceEscrowToSeller(orderId, releasedBy, actor = null) {
     await ServiceOrder.findByIdAndUpdate(orderId, {
       $set: {
         fundsStatus: "HELD_BY_TOKUN",
-        status: "WORK_SUBMITTED",
+        // Back to where it was — see escrowRelease.service.js.
+        status: priorStatus || "WORK_SUBMITTED",
         routeTransferError: String(err?.message || "release_failed").slice(0, 500),
       },
       $unset: {

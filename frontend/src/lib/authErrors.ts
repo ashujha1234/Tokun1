@@ -45,6 +45,14 @@ const MESSAGES: Record<string, AuthErrorText> = {
     title: "Enter your name and email",
     description: "Both are needed to create your account.",
   },
+  account_exists: {
+    title: "You already have an account",
+    description: "An account with this email already exists. Log in instead.",
+  },
+  org_name_required: {
+    title: "Enter your organization's name",
+    description: "It's needed to create an organization account.",
+  },
   email_and_otp_required: {
     title: "Enter the code",
     description: "Type the 4-digit code from your email to continue.",

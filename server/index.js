@@ -1871,6 +1871,38 @@ async function buildPromptFromDocumentText(documentText, { instructions = "", so
   return { prompt: promptText, truncated, usage };
 }
 
+/* Quota gate and charge for the document → prompt routes. Both call OpenAI
+   (~1,200 tokens a run) and used to do it with no eligibility check and no
+   deduction, so they kept working on an exhausted plan. Same contract as
+   /api/smartgen/stream: refuse up front with the plan's own error, charge the
+   real usage after the model replies. */
+async function refuseIfCannotSpend(req, res) {
+  try {
+    await assertCanSpend(req.user._id);
+    return false;
+  } catch (quotaErr) {
+    const known = SPEND_ERRORS[quotaErr?.message];
+    if (known) {
+      res.status(known.status).json({ success: false, error: quotaErr.message, message: known.message });
+    } else {
+      console.error("[doc-prompt] quota pre-check failed:", quotaErr?.message || quotaErr);
+      res.status(500).json({ success: false, error: "quota_check_failed" });
+    }
+    return true;
+  }
+}
+
+async function chargeDocumentPrompt(userId, usage) {
+  const tokens = Number(usage?.totalTokens || 0);
+  if (!(tokens > 0)) return;
+  try {
+    await spendTokensForUser(userId, tokens, "smartgen");
+  } catch (err) {
+    // The prompt was produced; a failed deduction is logged, not shown.
+    console.error("[doc-prompt] token charge failed:", err?.message || err);
+  }
+}
+
 app.post(
   "/api/smartgen/pdf-to-prompt",
   requireAuth,
@@ -1886,6 +1918,7 @@ app.post(
       if (!process.env.OPENAI_API_KEY) {
         return res.status(500).json({ success: false, error: "missing_openai_key" });
       }
+      if (await refuseIfCannotSpend(req, res)) return;
 
       let extractedText = "";
       let pageCount = 0;
@@ -1907,6 +1940,7 @@ app.post(
         instructions: req.body?.instructions,
         sourceLabel: pageCount ? `${pageCount} page(s)` : "",
       });
+      await chargeDocumentPrompt(req.user._id, usage);
 
       return res.json({ success: true, prompt, truncated, usage });
     } catch (err) {
@@ -1953,6 +1987,8 @@ app.post(
       if (wantsPrompt && !process.env.OPENAI_API_KEY) {
         return res.status(500).json({ success: false, error: "missing_openai_key" });
       }
+      // Markdown-only is local conversion and stays free; a prompt costs tokens.
+      if (wantsPrompt && (await refuseIfCannotSpend(req, res))) return;
 
       let converted;
       try {
@@ -1989,6 +2025,7 @@ app.post(
         payload.prompt = prompt;
         payload.truncated = truncated;
         payload.usage = usage;
+        await chargeDocumentPrompt(req.user._id, usage);
       }
 
       return res.json(payload);
@@ -2240,6 +2277,13 @@ app.use((err, req, res, _next) => {
      be matched to a stack trace without ever putting the stack in the response.
      Leaking one is not academic here — these stacks carry file paths, query
      shapes, and sometimes the values that were being written. */
+  /* A malformed id in the URL or body ("not-an-id") reaches Mongoose as a
+     CastError. That is the caller's mistake, not a server fault: dozens of
+     routes answered it with a 500, some with the raw cast message. */
+  if (err && err.name === "CastError") {
+    return res.status(400).json({ success: false, error: "invalid_id" });
+  }
+
   const errorId = require("crypto").randomUUID();
   const status = err && Number.isInteger(err.status) ? err.status : 500;
 
@@ -2337,9 +2381,13 @@ async function mirrorUserReplyToAdmin({ conversationId, senderId, text }) {
   if (!otherId) return;
 
   // kya doosra participant "Tokun Admin" chat-user hai?
-  const otherUser = await User.findById(otherId).select("name role");
-  const isAdminChatUser =
-    otherUser && (otherUser.name === "Tokun Admin" || otherUser.role === "Admin");
+  /* By the reserved persona address only (see getAdminChatUser in
+     adminMessageRoutes.js). This matched name "Tokun Admin" or role "Admin" —
+     an ordinary org team role — so a seller's private messages to an org admin,
+     or to anyone who named themselves "Tokun Admin", were copied into the
+     platform support inbox. */
+  const otherUser = await User.findById(otherId).select("email");
+  const isAdminChatUser = !!otherUser && String(otherUser.email || "").endsWith("@chat.tokun.world");
   if (!isAdminChatUser) return; // normal chat — kuch mat karo
 
   // is seller (senderId) ka AdminConversation dhoondho

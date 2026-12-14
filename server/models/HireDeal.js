@@ -216,6 +216,23 @@ const DeliverableSchema = new mongoose.Schema(
   { _id: false }
 );
 
+/* A file deliverable's storage location never leaves the server. The client
+   downloads by index through the gated route, which serves the watermarked
+   copy until escrow is released. Returning blobName let a client feed it into
+   a brief attachment and fetch the clean original while the money was still
+   held. Links keep their URL — it is the freelancer's own public link.
+   toJSON only: server code reads these fields off the document. */
+DeliverableSchema.set("toJSON", {
+  transform(_doc, ret) {
+    if (ret.kind !== "link") {
+      delete ret.blobName;
+      delete ret.previewBlobName;
+      ret.url = "";
+    }
+    return ret;
+  },
+});
+
 const RevisionSchema = new mongoose.Schema(
   {
     reason: {
@@ -503,6 +520,19 @@ const HireDealSchema = new mongoose.Schema(
     },
 
     acceptedAt: Date,
+
+    /* The freelancer's counter to the proposed terms. It used to exist only as
+       a chat card, so "Accept counter offer" changed nothing: the deal kept its
+       original budget and the client paid that. Accepting now rewrites the
+       deal's amount, fees and delivery date from these values. */
+    counterOffer: {
+      budget: { type: Number, default: null },
+      targetDate: { type: Date, default: null },
+      explanation: { type: String, default: "" },
+      status: { type: String, enum: ["", "PENDING", "ACCEPTED", "DECLINED"], default: "" },
+      proposedAt: { type: Date, default: null },
+      respondedAt: { type: Date, default: null },
+    },
     paidAt: Date,
     workStartedAt: Date,
     workSubmittedAt: Date,

@@ -2908,6 +2908,10 @@ interface Service {
     _id: string;
     name: string;
   };
+  subCategory?: { _id: string; name?: string } | string | null;
+  deliverables?: string[];
+  mediaPosters?: string[];
+  status?: "draft" | "published" | "archived";
 }
 
 interface Category {
@@ -2960,6 +2964,8 @@ const [selectedTime, setSelectedTime] = useState("11:00 AM");
 const [openServicePopup, setOpenServicePopup] = useState(false);
 // const [selectedService, setSelectedService] = useState<any>(null);
 const [openCreateServicePopup, setOpenCreateServicePopup] = useState(false);
+// The service being edited, or null when the popup is creating a new one.
+const [editingService, setEditingService] = useState<Service | null>(null);
 const isOwnProfile = userId === user?._id;
 
 /* Team-member handling (Request instead of Buy, no cart) lives inside
@@ -3356,6 +3362,31 @@ const [creatingService, setCreatingService] = useState(false);
 // message
 const [messageText, setMessageText] = useState("");
 const [services, setServices] = useState<Service[]>([]);
+
+/* Removes one of the owner's services. The server deletes it outright, or
+   archives it when bookings already reference it; either way it leaves this
+   list and every public page. */
+const deleteService = async (service: Service) => {
+  if (!window.confirm(`Delete "${service.title}"? Buyers will no longer see it.`)) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/services/${service._id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      toast({ title: "Couldn't delete the service", description: data?.message || "Please try again." });
+      return;
+    }
+    setServices((prev) => prev.filter((s) => s._id !== service._id));
+    toast({
+      title: "Service deleted",
+      description: data.archived ? "It's hidden now; existing orders keep working." : undefined,
+    });
+  } catch {
+    toast({ title: "Couldn't reach the server", description: "Check your connection and try again." });
+  }
+};
 // Starts true so the first paint shows a placeholder instead of a confident "0".
 const [servicesLoading, setServicesLoading] = useState(true);
 /* The Prompts/Services block, so the action button up in the header can bring
@@ -4592,6 +4623,39 @@ const sendMessage = () => {
                                   Request to order
                                 </button>
                               )}
+
+                              {/* Owner's own controls. Edit opens the create
+                                  form pre-filled; delete removes the listing (or
+                                  archives it when orders already point at it). */}
+                              {isOwnProfile && (
+                                <div className="mt-3 flex items-center gap-2">
+                                  {service.status === "draft" && (
+                                    <span className="mr-auto rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-medium text-white/60">
+                                      Draft
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setEditingService(service);
+                                    }}
+                                    className="ml-auto h-8 rounded-full border border-white/15 bg-white/[0.06] px-3.5 text-[12px] font-medium text-white transition hover:bg-white/[0.12]"
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      deleteService(service);
+                                    }}
+                                    className="h-8 rounded-full border border-red-400/25 bg-red-500/[0.08] px-3.5 text-[12px] font-medium text-red-300 transition hover:bg-red-500/[0.16]"
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           </div>
                         ))}
@@ -5302,14 +5366,23 @@ const sendMessage = () => {
 )}
 
 
-{openCreateServicePopup && (
+{(openCreateServicePopup || editingService) && (
   <CreateServicePopup
-    onClose={() => setOpenCreateServicePopup(false)}
+    key={editingService?._id || "new"}
+    editing={editingService}
+    onClose={() => {
+      setOpenCreateServicePopup(false);
+      setEditingService(null);
+    }}
     onCreated={(service: any) =>
       setServices(prev => [service, ...prev])
     }
+    onSaved={(service: any) =>
+      setServices(prev => prev.map((s) => (s._id === service._id ? { ...s, ...service } : s)))
+    }
     onAddSpecialization={() => {
       setOpenCreateServicePopup(false);
+      setEditingService(null);
       setEditorSection("specializations");
     }}
   />
@@ -6104,24 +6177,35 @@ function CreateServicePopup({
   // because both live on the parent — and without a route out, an empty
   // category dropdown is a dead end.
   onAddSpecialization,
+  // Set when editing an existing service: the form opens pre-filled and saves
+  // with PUT /api/services/:id instead of creating a new listing.
+  editing = null,
+  onSaved,
 }: {
   onClose: () => void;
   onCreated: (service: Service) => void;
   onAddSpecialization: () => void;
+  editing?: Service | null;
+  onSaved?: (service: Service) => void;
 }) {
-
+const idOf = (v: any) => (v && typeof v === "object" ? String(v._id || "") : String(v || ""));
 
   // ===== CREATE SERVICE FORM STATE =====
-const [serviceTitle, setServiceTitle] = useState("");
-const [serviceCategory, setServiceCategory] = useState("");
-const [serviceSubCategory, setServiceSubCategory] = useState("");
-const [serviceDescription, setServiceDescription] = useState("");
-const [servicePrice, setServicePrice] = useState("");
+const [serviceTitle, setServiceTitle] = useState(editing?.title || "");
+const [serviceCategory, setServiceCategory] = useState(idOf(editing?.category));
+const [serviceSubCategory, setServiceSubCategory] = useState(idOf(editing?.subCategory));
+const [serviceDescription, setServiceDescription] = useState(editing?.description || "");
+const [servicePrice, setServicePrice] = useState(editing ? String(editing.price ?? "") : "");
+// Files already on the listing (edit only). Removing one here drops it on save.
+const [existingMedia, setExistingMedia] = useState<string[]>(editing?.media || []);
+// The category the form opened with, so the sub-category reset below doesn't
+// wipe the saved sub-category on the first render of an edit.
+const initialCategoryRef = useRef(idOf(editing?.category));
 
 const [serviceFiles, setServiceFiles] = useState<File[]>([]);
 const [servicePreview, setServicePreview] = useState<string[]>([]);
-const [screens, setScreens] = useState("");
-const [deliverables, setDeliverables] = useState<string[]>([]);
+const [screens, setScreens] = useState(editing?.screens || "");
+const [deliverables, setDeliverables] = useState<string[]>(editing?.deliverables || []);
 const [services, setServices] = useState<any[]>([]);
 // Holds WHICH button is busy ("draft" | "published"), not just whether one is —
 // otherwise both buttons show a spinner when either is pressed.
@@ -6130,10 +6214,10 @@ const [creatingService, setCreatingService] = useState<"draft" | "published" | n
 const [formError, setFormError] = useState<string | null>(null);
 
 // ADD THESE ✅
-const [prototype, setPrototype] = useState("");
-const [fileType, setFileType] = useState("");
-const [delivery, setDelivery] = useState("");
-const [revisions, setRevisions] = useState("");
+const [prototype, setPrototype] = useState(editing?.prototype || "");
+const [fileType, setFileType] = useState(editing?.fileType || "");
+const [delivery, setDelivery] = useState(editing?.delivery || "");
+const [revisions, setRevisions] = useState(editing?.revisions || "");
 
 // ===== CATEGORY STATE =====
 const [categories, setCategories] = useState<Category[]>([]);
@@ -6230,22 +6314,31 @@ const submitService = async (status: "draft" | "published") => {
   );
   formData.append("status", status);
   serviceFiles.forEach((file) => formData.append("media", file));
+  // Which current files stay; new uploads are appended after them.
+  if (editing) formData.append("keepMedia", JSON.stringify(existingMedia));
 
   try {
-    const res = await fetch(`${API_BASE}/api/services/create`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      body: formData,
-    });
+    const res = await fetch(
+      editing ? `${API_BASE}/api/services/${editing._id}` : `${API_BASE}/api/services/create`,
+      {
+        method: editing ? "PUT" : "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      }
+    );
 
     const data = await res.json().catch(() => ({}));
 
     if (!res.ok || !data?.success) {
-      setFormError(data?.message || "Couldn't create the service. Please try again.");
+      setFormError(
+        data?.message ||
+          (editing ? "Couldn't save the service. Please try again." : "Couldn't create the service. Please try again.")
+      );
       return;
     }
 
-    onCreated(data.service);
+    if (editing) onSaved?.(data.service);
+    else onCreated(data.service);
     onClose();
 
     // Full reset — category, sub-category and the delivery fields used to
@@ -6281,9 +6374,11 @@ useEffect(() => {
   if (categoryOptions.length > 0) return;
 
   // Cleared on category change, so the sub-category list can never show the
-  // previous category's children while the new ones load.
+  // previous category's children while the new ones load. Not on an edit's
+  // first render, which would erase the sub-category the service was saved with.
   setSubCategories([]);
-  setServiceSubCategory("");
+  if (serviceCategory !== initialCategoryRef.current) setServiceSubCategory("");
+  initialCategoryRef.current = "";
 
   if (!serviceCategory) return;
 
@@ -6311,7 +6406,7 @@ useEffect(() => {
           ✕
         </button>
 
-        <h2 className="text-xl font-semibold mb-6">Service Details</h2>
+        <h2 className="text-xl font-semibold mb-6">{editing ? "Edit Service" : "Service Details"}</h2>
 
         {/* FORM */}
         <div className="space-y-4">
@@ -6575,6 +6670,29 @@ onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
       seller just picked, and the count is the useful part — "is the one I
       meant in there?" A decorative alt would leave a screen-reader user with
       no way to tell four selected images apart. */}
+  {/* Files already on the listing (edit only); ✕ drops one on save. */}
+  {existingMedia.length > 0 && (
+    <div className="flex gap-3 mt-4 flex-wrap justify-center">
+      {existingMedia.map((src, i) => (
+        <div key={src} className="relative">
+          {/\.(mp4|webm|ogg)$/i.test(src) ? (
+            <video src={src} muted playsInline preload="metadata" className="w-20 h-20 object-cover rounded-lg border border-white/10" />
+          ) : (
+            <img loading="lazy" decoding="async" src={src} alt={`Current image ${i + 1}`} className="w-20 h-20 object-cover rounded-lg border border-white/10" />
+          )}
+          <button
+            type="button"
+            onClick={() => setExistingMedia((m) => m.filter((x) => x !== src))}
+            aria-label={`Remove current file ${i + 1}`}
+            className="absolute -top-2 -right-2 grid h-6 w-6 place-items-center rounded-full bg-black/80 text-xs text-white/80 hover:text-white"
+          >
+            ✕
+          </button>
+        </div>
+      ))}
+    </div>
+  )}
+
   {servicePreview.length > 0 && (
     <div className="flex gap-3 mt-4 flex-wrap justify-center">
       {servicePreview.map((src, i) => (
@@ -6609,7 +6727,7 @@ onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
               onClick={() => submitService("draft")}
               className="px-6 py-2 rounded-full bg-white/10 text-sm disabled:opacity-40"
             >
-              {creatingService === "draft" ? "Saving..." : "Save Draft"}
+              {creatingService === "draft" ? "Saving..." : editing ? "Save as Draft" : "Save Draft"}
             </button>
 
             <button
@@ -6618,7 +6736,9 @@ onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
               onClick={() => submitService("published")}
               className="px-6 py-2 rounded-full bg-gradient-to-r from-pink-500 to-blue-500 text-sm disabled:opacity-40"
             >
-              {creatingService === "published" ? "Publishing..." : "Publish Service"}
+              {creatingService === "published"
+                ? editing ? "Saving..." : "Publishing..."
+                : editing ? "Save & Publish" : "Publish Service"}
             </button>
           </div>
 

@@ -447,7 +447,14 @@ const storage = multer.diskStorage({
     cb(null, unique + "-" + file.originalname);
   },
 });
-const upload = multer({ storage });
+/* Bounded like every other upload: it had no limits at all, so any signed-in
+   user could push files of any size into blob storage (a 30MB binary went
+   through). 20MB each matches the document converter; 5 files matches the
+   routes below. */
+const upload = multer({
+  storage,
+  limits: { fileSize: 20 * 1024 * 1024, files: 5 },
+});
 
 /**
  * Streams each of this request's attachments into the private container.

@@ -4,8 +4,20 @@ const mongoose = require("mongoose");
 const uploadToAzure = require("../utils/uploadToAzure");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
+const User = require("../models/User");
 const { requireAuth } = require("../utils/auth");
 const upload = require("../utils/chatUpload");
+
+/* The conversation, if the caller is in it. Every route below used to act on a
+   bare conversationId, so any logged-in user could read another thread's full
+   history, post files into it, and mark it read. Admins may read (disputes are
+   decided on chat evidence); only participants may write. */
+async function conversationFor(req, conversationId) {
+  const filter = req.isAdmin
+    ? { _id: conversationId }
+    : { _id: conversationId, participants: req.user._id };
+  return Conversation.findOne(filter).select("participants").lean();
+}
 /* ===============================
    CREATE / GET CONVERSATION
 ================================ */
@@ -20,6 +32,13 @@ router.post("/conversation", requireAuth, async (req, res) => {
         success: false,
         error: "Invalid userId",
       });
+    }
+
+    if (String(userId) === String(myId)) {
+      return res.status(400).json({ success: false, error: "cannot_chat_with_self" });
+    }
+    if (!(await User.exists({ _id: userId }))) {
+      return res.status(404).json({ success: false, error: "user_not_found" });
     }
 
     let convo = await Conversation.findOne({
@@ -55,6 +74,10 @@ router.get("/messages/:conversationId", requireAuth, async (req, res) => {
         success: false,
         error: "Invalid conversationId",
       });
+    }
+
+    if (!(await conversationFor(req, conversationId))) {
+      return res.status(404).json({ success: false, error: "conversation_not_found" });
     }
 
     const messages = await Message.find({
@@ -165,6 +188,12 @@ router.post(
         return res.status(400).json({ success: false, error: "Invalid conversationId" });
       }
 
+      // Participants only — checked before anything is uploaded.
+      const member = await Conversation.exists({ _id: conversationId, participants: req.user._id });
+      if (!member) {
+        return res.status(404).json({ success: false, error: "conversation_not_found" });
+      }
+
       // 🔥 Upload to Azure
       const azureUrl = await uploadToAzure(
         req.file.buffer,          // ✅ buffer exists now
@@ -263,6 +292,9 @@ router.post("/conversations/:conversationId/read", requireAuth, async (req, res)
     if (!mongoose.Types.ObjectId.isValid(conversationId)) {
       return res.status(400).json({ success: false, error: "Invalid ID" });
     }
+    if (!(await Conversation.exists({ _id: conversationId, participants: myId }))) {
+      return res.status(404).json({ success: false, error: "conversation_not_found" });
+    }
 
     // ✅ Us conversation ke saare messages me apna _id readBy me add karo
     await Message.updateMany(
@@ -289,8 +321,13 @@ router.post("/conversations/read-all", requireAuth, async (req, res) => {
   try {
     const myId = req.user._id;
 
+    /* Scoped to the caller's own conversations. Without it this matched every
+       unread message on the platform and added the caller to its readBy. */
+    const myConversationIds = await Conversation.find({ participants: myId }).distinct("_id");
+
     await Message.updateMany(
       {
+        conversationId: { $in: myConversationIds },
         sender: { $ne: myId },
         readBy: { $ne: myId },
       },

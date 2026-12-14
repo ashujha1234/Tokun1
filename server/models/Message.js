@@ -110,7 +110,7 @@ const messageSchema = new mongoose.Schema(
       name: { type: String },
       type: {
         type: String,
-        enum: ["image", "file"],
+        enum: ["image", "video", "file"],
       },
     },
 

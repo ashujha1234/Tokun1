@@ -209,6 +209,8 @@ const NotificationSchema = new mongoose.Schema(
     // Hire flow
     "HIRE_PROPOSAL_ACCEPTED",
     "HIRE_PAYMENT_REQUIRED",
+    "HIRE_COUNTER_OFFER",
+    "HIRE_COUNTER_ACCEPTED",
     "HIRE_PAYMENT_DONE",
     "HIRE_WORK_STARTED",
     "HIRE_WORK_SUBMITTED",

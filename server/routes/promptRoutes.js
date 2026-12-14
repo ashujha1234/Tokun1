@@ -675,6 +675,7 @@ const {
   applyPublicPromptFilter,
   excludeSoldOut,
   PUBLIC_PROMPT_PROJECTION,
+  promptUnavailableReason,
 } = require("../utils/promptVisibility");
 const {
   MAX_CODE_ASSETS,
@@ -1944,18 +1945,41 @@ router.get("/public/:id", async (req, res) => {
    ===================================================================== */
 router.post("/:id/rate", requireAuth, async (req, res) => {
   try {
-    const { rating } = req.body;
-    if (!rating || rating < 1 || rating > 5) {
+    const rating = Number(req.body?.rating);
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
       return res
         .status(400)
         .json({ success: false, error: "rating_must_be_1_to_5" });
     }
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, error: "invalid_prompt_id" });
+    }
 
     const prompt = await Prompt.findById(req.params.id);
-    if (!prompt)
+    if (!prompt || promptUnavailableReason(prompt))
       return res
         .status(404)
         .json({ success: false, error: "prompt_not_found" });
+
+    /* These ratings feed the public averageRating, so they come only from
+       buyers. Anyone could rate anything before — including the seller, their
+       own listing, and listings that were hidden. A free prompt has no
+       purchase to check, so any signed-in user other than the seller may rate
+       it. */
+    if (String(prompt.userId) === String(req.user._id)) {
+      return res.status(403).json({ success: false, error: "cannot_rate_own_prompt" });
+    }
+    if (!prompt.free) {
+      const bought = await Purchase.exists({
+        buyer: req.user._id,
+        prompt: prompt._id,
+        paymentStatus: "SUCCESS",
+        refundStatus: { $ne: "REFUNDED" },
+      });
+      if (!bought) {
+        return res.status(403).json({ success: false, error: "not_purchased" });
+      }
+    }
 
     // Check if user already rated
     const existing = prompt.ratings.find((r) => r.userId.equals(req.user._id));

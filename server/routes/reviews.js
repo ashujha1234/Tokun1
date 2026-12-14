@@ -186,8 +186,13 @@ async function findTransactionBetween(reviewerId, revieweeId) {
     }
   }
 
+  /* A finished engagement, not just a paid one. Paid alone let a review be
+     left on work that had barely started, and it was stored as COMPLETED. */
+  const FINISHED = ["COMPLETED", "SETTLED", "REFUNDED", "CANCELLED"];
+
   const serviceOrder = await ServiceOrder.findOne({
     paymentStatus: "PAID",
+    status: { $in: FINISHED },
     $or: [
       { buyerId: a, sellerId: b },
       { buyerId: b, sellerId: a },
@@ -213,6 +218,7 @@ async function findTransactionBetween(reviewerId, revieweeId) {
 
   const deal = await HireDeal.findOne({
     paymentStatus: "PAID",
+    status: { $in: FINISHED },
     $or: [
       { clientId: a, freelancerId: b },
       { clientId: b, freelancerId: a },

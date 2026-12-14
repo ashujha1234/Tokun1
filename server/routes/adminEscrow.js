@@ -1,5 +1,6 @@
 // routes/adminEscrow.js
 const express = require("express");
+const mongoose = require("mongoose");
 const router = express.Router();
 const Razorpay = require("razorpay");
 const BankAccount = require("../models/BankAccount");
@@ -215,6 +216,23 @@ router.get("/deals", async (req, res) => {
 router.post("/:dealId/release", async (req, res) => {
   try {
     const { dealId } = req.params;
+    if (!mongoose.isValidObjectId(dealId)) {
+      return res.status(400).json({ success: false, error: "invalid_deal_id" });
+    }
+
+    /* An open dispute is decided through the disputes screen, not by a force
+       release that would pay the seller in full while it is still open. */
+    const openDispute = await EscrowDispute.exists({
+      [req.body?.orderKind === "service" ? "serviceOrderId" : "hireDealId"]: dealId,
+      status: { $in: ["OPEN", "PROPOSED", "ADMIN_REVIEW"] },
+    });
+    if (openDispute) {
+      return res.status(409).json({
+        success: false,
+        error: "dispute_open",
+        message: "This order has an open dispute. Resolve it from Disputes instead.",
+      });
+    }
 
     /* A service booking reaches here now that the list above returns both kinds.
        It settles through the shared engine at 100% to the seller, which is the

@@ -153,6 +153,18 @@ router.post("/", requireAuth, async (req, res) => {
 // caller today; gated at the same level as filing one.
 router.get("/deal/:dealId", requireAuth, async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.dealId)) {
+      return res.status(400).json({ success: false, error: "invalid_deal_id" });
+    }
+    /* A party to the deal, or an admin. Any logged-in user used to get the
+       full report, description and reporter included, for any deal. */
+    if (!req.isAdmin) {
+      const deal = await HireDeal.findById(req.params.dealId).select("clientId freelancerId").lean();
+      const me = String(req.user._id);
+      if (!deal || (String(deal.clientId) !== me && String(deal.freelancerId) !== me)) {
+        return res.status(404).json({ success: false, error: "not_found" });
+      }
+    }
     const existing = await Report.findOne({
       hireDealId: req.params.dealId,
     }).lean();

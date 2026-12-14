@@ -1,5 +1,6 @@
 // routes/authRoutes.js
 const express = require("express");
+const { publicUser } = require("../utils/publicUser");
 const dns = require("dns").promises;
 const { siteUrl } = require("../utils/siteUrl");
 const crypto = require("crypto");
@@ -311,15 +312,43 @@ router.post("/signup/initiate", otpLimiter, async (req, res) => {
 
     const normalizedEmail = String(email).toLowerCase().trim();
 
+    if (userType === "ORG" && !String(orgName || "").trim()) {
+      const pendingOrg = await User.findOne({ email: normalizedEmail, isVerified: false })
+        .select("orgId")
+        .lean();
+      // A resend for an org already created at the first initiate needs no name.
+      if (!pendingOrg?.orgId) {
+        return res.status(400).json({ success: false, error: "org_name_required" });
+      }
+    }
+
+    const existing = await User.findOne({ email: normalizedEmail })
+      .select("isVerified lockedUntil orgId userType")
+      .lean();
+
+    /* Signup never touches an account that is already live. This used to upsert
+       any email with isVerified:false and the new name, then reset userType,
+       role and orgId — so anyone who knew an address could rename an account,
+       mark it unverified and cut an org owner off from their organization,
+       without logging in. A verified account is told to log in instead. */
+    if (existing?.isVerified) {
+      /* Told by email, not in the response: answering "account exists" here
+         would let anyone check whether an address is registered. The owner
+         gets a note to log in instead; the caller sees the usual reply. */
+      sendEmail({
+        to: normalizedEmail,
+        subject: "You already have a Tokun account",
+        html: `<p>Someone tried to sign up for Tokun with this email address, but you already have an account.</p><p><a href="${siteUrl()}/login">Log in to Tokun</a> instead. If this wasn't you, you can ignore this email — nothing has changed on your account.</p>`,
+        text: `Someone tried to sign up for Tokun with this email, but you already have an account. Log in at ${siteUrl()}/login instead. If this wasn't you, ignore this email.`,
+      }).catch((e) => console.error("signup/initiate existing-account notice failed:", e?.message));
+      return res.json({ success: true, message: "otp_sent_if_email_is_valid" });
+    }
+
     /* Same rule as /login/initiate: an active lockout is not cleared by asking
        for a new code. The $set below zeroes otpAttempts and lockedUntil, so
        without this check the five-guess lock could be reset at will by whoever
-       tripped it. Read before the upsert because findOneAndUpdate would have
-       already overwritten the lock by the time we could inspect it. */
-    const locked = await User.findOne({ email: normalizedEmail })
-      .select("lockedUntil")
-      .lean();
-    if (locked?.lockedUntil && new Date(locked.lockedUntil) > new Date()) {
+       tripped it. */
+    if (existing?.lockedUntil && new Date(existing.lockedUntil) > new Date()) {
       return res.status(429).json({
         success: false,
         error: "temporarily_locked",
@@ -331,9 +360,9 @@ router.post("/signup/initiate", otpLimiter, async (req, res) => {
     const otpHash = hashOTP(otp);
     const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000);
 
-    // upsert user
+    // Only unverified (or new) accounts reach this point.
     let user = await User.findOneAndUpdate(
-      { email: normalizedEmail },
+      { email: normalizedEmail, isVerified: { $ne: true } },
       {
         $set: {
           name,
@@ -350,106 +379,43 @@ router.post("/signup/initiate", otpLimiter, async (req, res) => {
     // optional debug tracking
     user.registrationDay = new Date().getDate();
 
-  //   if (userType === "ORG" && orgName && !user.orgId) {
-  //     // Create org now (you could also defer to /verify)
+    if (user.orgId) {
+      /* Resend for an organization signup. The org was created on the first
+         initiate; falling through to the IND branch below (as it used to, since
+         orgId was already set) turned the owner into an individual account on
+         the free plan and orphaned the organization. */
+    } else if (userType === "ORG") {
+      const org = await Organization.create({
+        name: String(orgName).trim(),
+        ownerId: user._id,
+        plan: null,
+        billingCycle: null,
+        currentPeriodEnd: null,
+        orgPoolCap: 0,
+        orgPoolUsed: 0,
+        orgExtraTokensRemaining: 0,
+        totalAssignedCap: 0,
+        teamMembersLimit: 0,
+        teamMembersLimitRemaining: 0,
+        members: [],
+        subscriptionStatus: null,
+        billingAnchor: new Date(),
+        graceDays: 7,
+        lastInvoiceDueAt: null,
+      });
 
- 
-  // // Define default ORG fields
-  // const orgData = {
-  //   name: orgName.trim(),
-  //   ownerId: user._id,
-  //   plan: null, // or enterprise/basic depending on your business logic
-  //   billingCycle: null,
-  //   currentPeriodEnd: null,
-  //   orgPoolCap: 0,
-  //   orgPoolUsed: 0,
-  //   orgExtraTokensRemaining: 0,
-  //   totalAssignedCap: 0,
-  //   teamMembersLimit: 0, // default number of members for new org
-  //   teamMembersLimitRemaining: 0,
-  //   members: [],
-  //   subscriptionStatus: null,
-  //   billingAnchor: new Date(),
-  //   graceDays: 7,
-  //   lastInvoiceDueAt: null,
-  // };
+      user.userType = "ORG";
+      user.role = "Owner";
+      user.orgId = org._id;
+      await org.save();
+      await user.save();
+    } else if (user.userType !== "TM") {
+      user.userType = "IND";
+      user.role = null;
+      user.orgId = null;
+      await user.save();
+    }
 
-  // const org = await Organization.create(orgData);
-
-
-
-  //   //  const org = await Organization.create({ name: orgName.trim(), ownerId: user._id });
-
-  //     user.userType = "ORG";
-  //     user.role = "Owner";
-  //     user.orgId = org._id;
-
-  //     // ORG owners do not get IND plan automatically
-  //     user.plan = null;
-  //     user.billingCycle = null;
-
-  //     await org.save();
-  //     await user.save();
-  //   } else {
-  //     // IND path
-  //     user.userType = "IND";
-  //     user.role = null;   // schema enum allows null
-  //     user.orgId = null;
-
-  //     // Don't set plan here. We'll apply 'free' after OTP verification.
-  //     await user.save();
-  //   }
-
- // ✅ Fix this part inside /signup/initiate
-if (userType === "ORG" && orgName && !user.orgId) {
-  // create org for owner
-  const org = await Organization.create({
-    name: orgName.trim(),
-    ownerId: user._id,
-    plan: null,
-    billingCycle: null,
-    currentPeriodEnd: null,
-    orgPoolCap: 0,
-    orgPoolUsed: 0,
-    orgExtraTokensRemaining: 0,
-    totalAssignedCap: 0,
-    teamMembersLimit: 0,
-    teamMembersLimitRemaining: 0,
-    members: [],
-    subscriptionStatus: null,
-    billingAnchor: new Date(),
-    graceDays: 7,
-    lastInvoiceDueAt: null,
-  });
-
-  user.userType = "ORG";
-  user.role = "Owner";
-  user.orgId = org._id;
-  await org.save();
-  await user.save();
-} else {
-  // 🧠 Fix starts here
-  // check if this email is already a team member
-  const existingTM = await User.findOne({ email: normalizedEmail, userType: "TM" });
-
-  if (existingTM) {
-    // ✅ Do NOT overwrite org info
-    existingTM.name = name;
-    await existingTM.save();
-  } else {
-    // create as IND user only if NOT a team member
-    user.userType = "IND";
-    user.role = null;
-    user.orgId = null;
-    await user.save();
-  }
-}
-
-
-
-
-
-    
     await sendEmail({
       to: normalizedEmail,
       subject: "Your Tokun.World login code",
@@ -704,7 +670,7 @@ if (user.orgId) {
         avatarUrl: user.avatarUrl || null,
         // you can add other safe fields as needed
       },
-      user1:user,
+      user1: publicUser(user),
       org: orgInfo,
     });
   } catch (err) {
@@ -732,8 +698,10 @@ router.post("/login/initiate", otpLimiter, async (req, res) => {
     const normalizedEmail = String(email).toLowerCase().trim();
     const user = await User.findOne({ email: normalizedEmail });
 
+    /* Same answer whether or not the address has an account, so this endpoint
+       can't be used to find out who is registered. Nothing is sent. */
     if (!user) {
-      return res.status(400).json({ success: false, error: "no_account_or_not_verified" });
+      return res.json({ success: true, message: "otp_sent_if_email_is_valid" });
     }
 
     /* An active lockout survives a new code request.
@@ -913,7 +881,7 @@ return res.json({
     avatarUrl: user.avatarUrl || null,
     verified: user.isVerified,
   },
-  user1:user,
+  user1: publicUser(user),
   organization: organization
 });
   } catch (err) {

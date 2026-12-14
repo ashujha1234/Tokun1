@@ -6046,13 +6046,30 @@ function HireCard({
         <CounterOfferPopup
           data={data}
           onClose={() => setShowCounterPopup(false)}
-          onSubmit={(payload) => {
-            socket.emit("send-message", {
-              conversationId, senderId,
-              text: `COUNTER_CARD::${JSON.stringify({ newBudget: payload.newBudget, newTargetDate: payload.newTargetDate, explanation: payload.explanation, originalBudget: payload.originalBudget, originalTargetDate: payload.originalTargetDate, status: "PENDING" })}`,
-            });
-            setStatus("COUNTERED");
-            setShowCounterPopup(false);
+          onSubmit={async (payload) => {
+            /* Saved on the deal, not just posted to chat. The server stores the
+               counter and posts the card itself, so accepting it later changes
+               the amount the client actually pays. */
+            try {
+              const res = await fetch(`${API_BASE}/api/hire/${dealId}/counter`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                  newBudget: payload.newBudget,
+                  newTargetDate: payload.newTargetDate,
+                  explanation: payload.explanation,
+                }),
+              });
+              const json = await res.json().catch(() => ({}));
+              if (!res.ok || !json?.success) {
+                window.alert(json?.message || json?.error || "Couldn't send the counter offer. Please try again.");
+                return;
+              }
+              setStatus("COUNTERED");
+              setShowCounterPopup(false);
+            } catch {
+              window.alert("Couldn't reach the server. Check your connection and try again.");
+            }
           }}
         />
       )}
@@ -6173,28 +6190,57 @@ function ProjectProposalDetailsPopup({
 // ─────────────────────────────────────────────
 function CounterProposalCard({
   data,
-  conversationId,
-  senderId,
+  isMine,
+  token,
 }: {
   data: any;
   conversationId?: string;
   senderId?: string;
+  // The creator sent this card; only the other side (the client) answers it.
+  isMine?: boolean;
+  token?: string;
 }) {
   const TOP_GRADIENT = "linear-gradient(90deg, #FF14EF 0%, #1A73E8 100%)";
-  const [status, setStatus] = useState<"PENDING" | "ACCEPTED" | "DECLINED">(data?.status || "PENDING");
+  const dealId = data?.hireDealId || data?.dealId;
+  /* The counter's real state lives on the deal now. Cards posted before that
+     (no dealId) fall back to what the card itself says. */
+  const { record: liveDeal, refresh } = useDealRecord("hire", dealId, token);
+  // The deal holds only its latest counter; this card is that counter only if
+  // the amounts match. An older card must not borrow the newer one's status.
+  const sameCounter =
+    !!liveDeal?.counterOffer?.proposedAt &&
+    Number(liveDeal.counterOffer.budget) === Number(data?.newBudget);
+  const serverStatus = sameCounter ? liveDeal?.counterOffer?.status : undefined;
+  const [localStatus, setLocalStatus] = useState<"PENDING" | "ACCEPTED" | "DECLINED" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const status: "PENDING" | "ACCEPTED" | "DECLINED" =
+    localStatus ||
+    (serverStatus === "ACCEPTED" || serverStatus === "DECLINED" ? serverStatus : (data?.status || "PENDING"));
+  // A newer counter on the same deal makes this one stale.
+  const superseded = !!liveDeal?.counterOffer?.proposedAt && !sameCounter && status === "PENDING";
 
-  /* A counter offer lives only as a chat card — there's no server record to
-     update, so the announcement IS the outcome. Without it the other side kept
-     looking at a pending offer that had already been answered. */
-  const announce = (accepted: boolean) => {
-    const budget = Number(data?.newBudget || 0).toLocaleString("en-IN");
-    announceInChat(
-      conversationId,
-      senderId,
-      accepted
-        ? `✅ Accepted the counter offer — ₹${budget}.`
-        : `❌ Declined the counter offer of ₹${budget}.`
-    );
+  const respond = async (action: "accept" | "decline") => {
+    if (!dealId || busy) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/hire/${dealId}/counter/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ action }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        window.alert(json?.message || json?.error || "Couldn't answer the counter offer. Please try again.");
+        refresh();
+        return;
+      }
+      setLocalStatus(action === "accept" ? "ACCEPTED" : "DECLINED");
+      refresh();
+    } catch {
+      window.alert("Couldn't reach the server. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -6224,14 +6270,18 @@ function CounterProposalCard({
             <p style={{ margin: 0, fontStyle: "italic", fontSize: 13, lineHeight: "16px", color: "rgba(255,255,255,0.55)", whiteSpace: "pre-line" }}>{data.explanation}</p>
           </div>
         )}
-        {status === "PENDING" ? (
+        {status === "PENDING" && (isMine || superseded || !dealId) ? (
+          <div style={{ height: 48, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "rgba(255,255,255,0.6)", fontWeight: 500, fontSize: 13 }}>
+            {superseded ? "Replaced by a newer counter offer" : isMine ? "Waiting for the client to reply" : "Counter offer"}
+          </div>
+        ) : status === "PENDING" ? (
           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <button onClick={() => { setStatus("ACCEPTED"); announce(true); }}
+            <button disabled={busy} onClick={() => respond("accept")}
               style={{ flex: "1 1 160px", height: 48, border: "none", borderRadius: 8, background: TOP_GRADIENT, color: "#FFFFFF", cursor: "pointer", fontWeight: 400, fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center", gap: 10 }}>
               <span style={{ width: 22, height: 22, borderRadius: "50%", border: "1.5px solid #FFFFFF", display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 12, fontWeight: 600 }}>✓</span>
               Accept Counter Offer
             </button>
-            <button onClick={() => { setStatus("DECLINED"); announce(false); }}
+            <button disabled={busy} onClick={() => respond("decline")}
               style={{ flex: "1 1 130px", height: 49, borderRadius: 8, border: "1px solid rgba(255,255,255,0.12)", background: "#242424", color: "#FFFFFF", cursor: "pointer", fontWeight: 400, fontSize: 15 }}>
               Decline
             </button>
@@ -6998,7 +7048,7 @@ const serviceWorkSubmittedData = parseServiceWorkSubmittedData(m.text);
                             {hireData ? (
                               <HireCard data={hireData} conversationId={activeConvo._id} senderId={user?._id} token={token} />
                            ) : counterData ? (
-  <CounterProposalCard data={counterData} conversationId={activeConvo._id} senderId={user?._id} />
+  <CounterProposalCard data={counterData} conversationId={activeConvo._id} senderId={user?._id} isMine={isMine} token={token} />
 ) : hireAcceptedData ? (
   <HireAcceptedCard
     data={hireAcceptedData}

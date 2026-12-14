@@ -220,9 +220,14 @@ const emitAdminMessage = (req, conversation, message, receiverId) => {
    taaki galat user "Tokun Admin" na ban jaye.
 ===================================================== */
 const ADMIN_CHAT_NAME = "Tokun Admin";
+/* The admin's chat persona lives on a reserved address, never the admin's own
+   email. Using the admin's email meant that when it also belonged to a normal
+   account, that real user was renamed "Tokun Admin" and every private chat with
+   them was treated as support. index.js recognises the persona by this domain. */
+const ADMIN_CHAT_EMAIL_DOMAIN = "@chat.tokun.world";
 
 const getAdminChatUser = async (adminUser) => {
-  const adminEmail = String(adminUser?.email || "admin@tokun.world").toLowerCase();
+  const adminEmail = `tokun-admin-${String(adminUser?._id || "default")}${ADMIN_CHAT_EMAIL_DOMAIN}`;
 
   let chatUser = await User.findOne({ email: adminEmail });
 

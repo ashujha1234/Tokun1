@@ -195,6 +195,16 @@ const { actorFromReq } = require("../utils/activityLogger");
 const { readPaymentFields, verifySignature, fetchOrder } = require("../utils/paymentIntegrity");
 const router = express.Router();
 
+// Malformed ids are a 400, checked once for every route — see hire.routes.js.
+for (const param of ["orderId", "serviceId"]) {
+  router.param(param, (req, res, next, id) => {
+    if (!require("mongoose").isValidObjectId(id)) {
+      return res.status(400).json({ success: false, error: `invalid_${param === "orderId" ? "order" : "service"}_id` });
+    }
+    next();
+  });
+}
+
 // ─── Work file upload setup (mirrors hire.routes.js's hire-work dir) ───
 /* Where PRE-AZURE deliverables still live, read-only.
    Kept only so the gated download route can still stream a record written
@@ -332,6 +342,123 @@ function handleServiceUpload(req, res, next) {
   });
 }
 
+/**
+ * May this seller list a service under this category (and sub-category)?
+ * Shared by create and edit so the two can never disagree about what a seller
+ * is allowed to sell. Returns { ok, subCategoryId } or { ok:false, status, body }.
+ */
+async function checkServiceCategory(userId, category, subCategory) {
+  if (!mongoose.Types.ObjectId.isValid(category)) {
+    return { ok: false, status: 400, body: { error: "invalid_category", message: "Pick a category from the list." } };
+  }
+
+  /* You may only sell in categories your specializations cover.
+     Enforced here as well as in the form, because a filtered dropdown is
+     presentation, not a control — and the whole point is that the category
+     a service appears under is one a buyer can trust. */
+  const profile = await FreelancerProfile.findOne({ userId })
+    .populate("specializations", "name group")
+    .select("specializations")
+    .lean();
+
+  const allowedNames = allowedCategoryNames(profile?.specializations || []);
+  if (!allowedNames.length) {
+    return {
+      ok: false,
+      status: 403,
+      body: {
+        error: "no_specializations",
+        message: "Add a specialization to your profile first — it decides which categories you can create services in.",
+      },
+    };
+  }
+
+  const chosenCategory = await Category.findById(category).select("name parent").lean();
+  // Sub-categories inherit their parent's entitlement, so the check walks
+  // up to the top-level one rather than refusing anything nested.
+  const topLevel = chosenCategory?.parent
+    ? await Category.findById(chosenCategory.parent).select("name").lean()
+    : chosenCategory;
+
+  const isAllowed = allowedNames.some((n) => n.toLowerCase() === String(topLevel?.name || "").toLowerCase());
+  if (!isAllowed) {
+    return {
+      ok: false,
+      status: 403,
+      body: {
+        error: "category_not_in_specialization",
+        message: `Your profile doesn't cover "${topLevel?.name || "that category"}". Add the matching specialization to your profile, then create the service.`,
+        allowedCategories: allowedNames,
+      },
+    };
+  }
+
+  // The sub-category is optional, and an empty string is what a browser sends
+  // for an untouched <select>; passing "" through casts to ObjectId and throws.
+  let subCategoryId = null;
+  if (subCategory && String(subCategory).trim()) {
+    if (!mongoose.Types.ObjectId.isValid(subCategory)) {
+      return { ok: false, status: 400, body: { error: "invalid_subcategory", message: "Pick a sub-category from the list." } };
+    }
+    // Checked against the chosen parent so a sub-category from a different
+    // category can't be attached by editing the request.
+    const sub = await Category.findById(subCategory).select("parent");
+    if (!sub || String(sub.parent) !== String(category)) {
+      return {
+        ok: false,
+        status: 400,
+        body: { error: "subcategory_mismatch", message: "That sub-category doesn't belong to the category you picked." },
+      };
+    }
+    subCategoryId = subCategory;
+  }
+
+  return { ok: true, subCategoryId };
+}
+
+/** Uploads service media; returns index-aligned { media, mediaPosters }. */
+async function uploadServiceMedia(files) {
+  const media = [];
+  // Index-aligned with `media`: "" for images, a poster URL for videos.
+  const mediaPosters = [];
+  for (const file of files || []) {
+    const azureUrl = await uploadToAzure(file.buffer, file.originalname, "services");
+    media.push(azureUrl);
+
+    /* A still for every video, so listing cards never touch the video file.
+       Best-effort on purpose — if ffmpeg isn't available or the clip is
+       unreadable, the poster is simply empty. */
+    let poster = "";
+    if (isVideoUpload(file.originalname, file.mimetype)) {
+      try {
+        const frame = await generateVideoPoster(file.buffer, path.extname(file.originalname) || ".mp4");
+        if (frame) {
+          poster = await uploadToAzure(frame, `${path.parse(file.originalname).name}-poster.jpg`, "services");
+        }
+      } catch (posterErr) {
+        console.error("Service poster upload failed:", posterErr.message);
+      }
+    }
+    mediaPosters.push(poster);
+  }
+  return { media, mediaPosters };
+}
+
+/** FormData can't carry an array, so the client sends JSON; bad input = none. */
+function parseDeliverables(deliverables) {
+  if (!deliverables) return [];
+  try {
+    const parsed = typeof deliverables === "string" ? JSON.parse(deliverables) : deliverables;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((d) => String(d || "").trim().slice(0, 160))
+      .filter(Boolean)
+      .slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
 router.post(
   "/create",
   requireAuth,
@@ -404,42 +531,9 @@ router.post(
         });
       }
 
-      /* You may only sell in categories your specializations cover.
-         Enforced here as well as in the form, because a filtered dropdown is
-         presentation, not a control — and the whole point is that the category
-         a service appears under is one a buyer can trust. */
-      const profile = await FreelancerProfile.findOne({ userId: req.user._id })
-        .populate("specializations", "name group")
-        .select("specializations")
-        .lean();
-
-      const allowedNames = allowedCategoryNames(profile?.specializations || []);
-      if (!allowedNames.length) {
-        return res.status(403).json({
-          success: false,
-          error: "no_specializations",
-          message:
-            "Add a specialization to your profile first — it decides which categories you can create services in.",
-        });
-      }
-
-      const chosenCategory = await Category.findById(category).select("name parent").lean();
-      // Sub-categories inherit their parent's entitlement, so the check walks
-      // up to the top-level one rather than refusing anything nested.
-      const topLevel = chosenCategory?.parent
-        ? await Category.findById(chosenCategory.parent).select("name").lean()
-        : chosenCategory;
-
-      const isAllowed = allowedNames.some(
-        (n) => n.toLowerCase() === String(topLevel?.name || "").toLowerCase()
-      );
-      if (!isAllowed) {
-        return res.status(403).json({
-          success: false,
-          error: "category_not_in_specialization",
-          message: `Your profile doesn't cover "${topLevel?.name || "that category"}". Add the matching specialization to your profile, then create the service.`,
-          allowedCategories: allowedNames,
-        });
+      const categoryCheck = await checkServiceCategory(req.user._id, category, subCategory);
+      if (!categoryCheck.ok) {
+        return res.status(categoryCheck.status).json({ success: false, ...categoryCheck.body });
       }
 
       // A promise the escrow can't back is worse than no promise: Razorpay
@@ -465,89 +559,9 @@ router.post(
         });
       }
 
-      // The sub-category is optional, and an empty string is what a browser
-      // sends for an untouched <select>. Passing "" straight through casts to
-      // ObjectId and throws — this is the specific bug that made the field
-      // unusable the moment the client started sending it.
-      let subCategoryId = null;
-      if (subCategory && String(subCategory).trim()) {
-        if (!mongoose.Types.ObjectId.isValid(subCategory)) {
-          return res.status(400).json({
-            success: false,
-            error: "invalid_subcategory",
-            message: "Pick a sub-category from the list.",
-          });
-        }
-        // Checked against the chosen parent so a sub-category from a different
-        // category can't be attached by editing the request.
-        const sub = await Category.findById(subCategory).select("parent");
-        if (!sub || String(sub.parent) !== String(category)) {
-          return res.status(400).json({
-            success: false,
-            error: "subcategory_mismatch",
-            message: "That sub-category doesn't belong to the category you picked.",
-          });
-        }
-        subCategoryId = subCategory;
-      }
-
-const media = [];
-// Index-aligned with `media`: "" for images, a poster URL for videos.
-const mediaPosters = [];
-
-if (req.files?.length) {
-  for (const file of req.files) {
-   const azureUrl = await uploadToAzure(
-  file.buffer,          // ✅ buffer
-  file.originalname,    // ✅ filename
-  "services"             // ✅ container
-);
-    media.push(azureUrl);
-
-    /* A still for every video, so listing cards never touch the video file.
-       Best-effort on purpose — if ffmpeg isn't available or the clip is
-       unreadable, the poster is simply empty and the card falls back to what
-       it did before. Failing the upload over a missing thumbnail would be a
-       far worse trade. */
-    let poster = "";
-    if (isVideoUpload(file.originalname, file.mimetype)) {
-      try {
-        const frame = await generateVideoPoster(
-          file.buffer,
-          path.extname(file.originalname) || ".mp4"
-        );
-        if (frame) {
-          poster = await uploadToAzure(
-            frame,
-            `${path.parse(file.originalname).name}-poster.jpg`,
-            "services"
-          );
-        }
-      } catch (posterErr) {
-        console.error("Service poster upload failed:", posterErr.message);
-      }
-    }
-    mediaPosters.push(poster);
-  }
-}
-
-      // FormData can't carry an array, so the client sends JSON. Anything
-      // unparseable is treated as "none given" rather than failing the whole
-      // create over an optional field.
-      let deliverableList = [];
-      if (deliverables) {
-        try {
-          const parsed = typeof deliverables === "string" ? JSON.parse(deliverables) : deliverables;
-          if (Array.isArray(parsed)) {
-            deliverableList = parsed
-              .map((d) => String(d || "").trim().slice(0, 160))
-              .filter(Boolean)
-              .slice(0, 8);
-          }
-        } catch {
-          deliverableList = [];
-        }
-      }
+      const subCategoryId = categoryCheck.subCategoryId;
+      const { media, mediaPosters } = await uploadServiceMedia(req.files);
+      const deliverableList = parseDeliverables(deliverables);
 
       const service = await Service.create({
         userId: req.user._id,
@@ -591,10 +605,157 @@ if (req.files?.length) {
   }
 );
 
+/* ================= EDIT A SERVICE =================
+   PUT /api/services/:serviceId — the owner changes any of the fields the create
+   form sets. Every field is optional; whatever is sent is validated by the same
+   rules as create (shared helpers above). Existing orders are unaffected: an
+   order keeps the title and price it was booked at.
+   Media: `keepMedia` (JSON array) lists which current files stay — omitted
+   means keep all — and new uploads are appended. */
+router.put("/:serviceId", requireAuth, blockIfSuspended, handleServiceUpload, async (req, res) => {
+  try {
+    const service = await Service.findById(req.params.serviceId);
+    if (!service || service.status === "archived") {
+      return res.status(404).json({ success: false, error: "service_not_found" });
+    }
+    if (String(service.userId) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, error: "not_owner" });
+    }
+
+    const b = req.body || {};
+    const bad = (error, message) => res.status(400).json({ success: false, error, message });
+
+    if (b.title !== undefined) {
+      const title = String(b.title).trim();
+      if (!title) return bad("missing_fields", "The title can't be empty.");
+      service.title = title;
+    }
+    if (b.description !== undefined) {
+      const description = String(b.description).trim();
+      if (!description) return bad("missing_fields", "The description can't be empty.");
+      service.description = description;
+    }
+    if (b.price !== undefined) {
+      const numericPrice = Number(b.price);
+      if (!Number.isFinite(numericPrice) || numericPrice <= 0) return bad("invalid_price", "Enter a price greater than zero.");
+      service.price = numericPrice;
+    }
+    if (b.delivery !== undefined) {
+      const deliveryCheck = validateDeliveryText(b.delivery);
+      if (!deliveryCheck.ok) return bad(deliveryCheck.error, deliveryCheck.message);
+      service.delivery = b.delivery;
+    }
+    if (b.category !== undefined || b.subCategory !== undefined) {
+      const category = b.category !== undefined ? b.category : String(service.category || "");
+      const subCategory =
+        b.subCategory !== undefined ? b.subCategory : service.subCategory ? String(service.subCategory) : "";
+      const categoryCheck = await checkServiceCategory(req.user._id, category, subCategory);
+      if (!categoryCheck.ok) return res.status(categoryCheck.status).json({ success: false, ...categoryCheck.body });
+      service.category = category;
+      service.subCategory = categoryCheck.subCategoryId;
+    }
+    for (const field of ["screens", "prototype", "fileType", "revisions"]) {
+      if (b[field] !== undefined) service[field] = b[field];
+    }
+    if (b.deliverables !== undefined) service.deliverables = parseDeliverables(b.deliverables);
+
+    // Media: keep the listed current files (in their order), then append uploads.
+    if (b.keepMedia !== undefined) {
+      let keep;
+      try {
+        keep = typeof b.keepMedia === "string" ? JSON.parse(b.keepMedia) : b.keepMedia;
+      } catch {
+        return bad("invalid_media", "Couldn't read which images to keep.");
+      }
+      if (!Array.isArray(keep)) return bad("invalid_media", "Couldn't read which images to keep.");
+      const current = service.media || [];
+      const posters = service.mediaPosters || [];
+      const keptMedia = [];
+      const keptPosters = [];
+      for (const url of keep) {
+        const i = current.indexOf(String(url));
+        if (i !== -1) {
+          keptMedia.push(current[i]);
+          keptPosters.push(posters[i] || "");
+        }
+      }
+      service.media = keptMedia;
+      service.mediaPosters = keptPosters;
+    }
+    if (req.files?.length) {
+      const uploaded = await uploadServiceMedia(req.files);
+      service.media = [...(service.media || []), ...uploaded.media];
+      service.mediaPosters = [...(service.mediaPosters || []), ...uploaded.mediaPosters];
+    }
+
+    /* Draft ↔ published. Publishing is held to the same bar as creating a
+       published listing: a payout account and an active creator profile. */
+    if (b.status !== undefined) {
+      const next = b.status === "draft" ? "draft" : "published";
+      if (next === "published" && service.status !== "published") {
+        const payoutReady = await checkPayoutReady(req.user._id, "self");
+        if (!payoutReady.ok) {
+          return res.status(403).json({
+            success: false,
+            error: payoutReady.error,
+            reason: payoutReady.reason,
+            message: payoutReady.message,
+          });
+        }
+        const gate = await assertSuperCreatorActive(req.user._id);
+        if (!gate.ok) return res.status(gate.status).json({ success: false, error: gate.error, message: gate.message });
+      }
+      service.status = next;
+    }
+
+    await service.save();
+    return res.json({ success: true, service });
+  } catch (e) {
+    console.error("Edit service error:", e);
+    if (e?.name === "ValidationError") {
+      return res.status(400).json({
+        success: false,
+        error: "validation_failed",
+        message: Object.values(e.errors || {})[0]?.message || "Some details look invalid.",
+      });
+    }
+    return res
+      .status(500)
+      .json({ success: false, error: "server_error", message: "Couldn't save the service. Please try again." });
+  }
+});
+
+/* ================= DELETE A SERVICE =================
+   DELETE /api/services/:serviceId — owner only. A service no one has booked is
+   removed; one with orders is archived instead (hidden everywhere, kept in the
+   database) so those orders still resolve their service. */
+router.delete("/:serviceId", requireAuth, async (req, res) => {
+  try {
+    const service = await Service.findById(req.params.serviceId).select("userId status");
+    if (!service || service.status === "archived") {
+      return res.status(404).json({ success: false, error: "service_not_found" });
+    }
+    if (String(service.userId) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, error: "not_owner" });
+    }
+
+    const hasOrders = await ServiceOrder.exists({ serviceId: service._id });
+    if (hasOrders) {
+      await Service.updateOne({ _id: service._id }, { $set: { status: "archived" } });
+      return res.json({ success: true, archived: true });
+    }
+    await Service.deleteOne({ _id: service._id });
+    return res.json({ success: true, archived: false });
+  } catch (e) {
+    console.error("Delete service error:", e);
+    return res.status(500).json({ success: false, error: "server_error" });
+  }
+});
+
 /* ================= GET OWN SERVICES ================= */
 router.get("/my", requireAuth, async (req, res) => {
   try {
-    const services = await Service.find({ userId: req.user._id })
+    const services = await Service.find({ userId: req.user._id, status: { $ne: "archived" } })
       .populate("category", "name")
       .populate("subCategory", "name")
       .sort({ createdAt: -1 });
@@ -830,7 +991,8 @@ router.post("/:serviceId/book", requireAuth, blockIfSuspended, async (req, res) 
     }
 
     const service = await Service.findById(serviceId);
-    if (!service) {
+    // Only a published listing is on sale — not a draft, not a deleted one.
+    if (!service || service.status !== "published") {
       return res.status(404).json({ success: false, error: "service_not_found" });
     }
 
@@ -896,7 +1058,7 @@ router.post("/:serviceId/book", requireAuth, blockIfSuspended, async (req, res) 
       note: note || "",
       // Only blobName-bearing descriptors survive normalisation, so a client
       // can't get an arbitrary URL stored as if it were an uploaded file.
-      briefAttachments: normalizeBriefAttachments(briefAttachments),
+      briefAttachments: normalizeBriefAttachments(briefAttachments, req.user._id),
       preferredDate: preferredDate ? new Date(preferredDate) : null,
       // Snapshotted, not read live off the service, so the seller editing
       // "3 Revisions" down to "1 Revision" tomorrow can't change the terms of
@@ -1033,7 +1195,7 @@ router.post("/orders/:orderId/upload-nda", requireAuth, uploadNdaFile.single("nd
     });
 
     // Truthy for the UI's "has this side signed?" check, and now also fetchable.
-    const fileUrl = `/api/service/orders/${order._id}/nda/${isBuyer ? "buyer" : "seller"}`;
+    const fileUrl = `/api/services/orders/${order._id}/nda/${isBuyer ? "buyer" : "seller"}`;
     const now = new Date();
 
     /* The drawn signature, kept so the agreement renders signed forever.
@@ -1128,7 +1290,7 @@ router.post("/orders/:orderId/upload-nda", requireAuth, uploadNdaFile.single("nd
 
 /* ─── NDA DOWNLOAD ──────────────────────────────────────────────────────────
  *
- * GET /api/service/orders/:orderId/nda/:side  ->  302 to a short-lived SAS URL
+ * GET /api/services/orders/:orderId/nda/:side  ->  302 to a short-lived SAS URL
  *
  * Mirrors GET /api/hire/:dealId/nda/:side — see that route for the reasoning
  * behind each choice here (authorise before minting, redirect rather than
@@ -1804,11 +1966,15 @@ router.post("/orders/:orderId/submit-work", requireAuth, async (req, res) => {
       }
 
       if (!d?.url) continue;
+      // Only a file this order's own upload route produced — see hire.routes.js.
+      if (!String(d.blobName || "").startsWith(`${order._id}/`)) {
+        return res.status(400).json({ success: false, error: "invalid_deliverable" });
+      }
       normalizedDeliverables.push({
         kind: "file",
         provider: "",
         url: d.url,
-        blobName: d.blobName || "",
+        blobName: d.blobName,
         name: d.name || d.description || "Work file",
         description: d.description || d.name || "Work file",
         size: d.size || 0,

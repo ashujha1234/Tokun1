@@ -78,7 +78,8 @@ const ServiceSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ["draft", "published"],
+      // "archived": deleted by the seller but kept because orders point at it.
+      enum: ["draft", "published", "archived"],
       default: "published",
     },
   },

@@ -121,6 +121,12 @@ router.post("/create/org", requireAuth, async (req, res) => {
     const { orgId, billingCycle ,  planKey} = req.body || {};
     if (!orgId) return res.status(400).json({ success: false, error: "orgId_required" });
     if (!planKey) return res.status(400).json({ success: false, error: "planKey_required" });
+    /* Organizations buy Enterprise and nothing else. planKey used to be taken
+       as given, so an org could order "pro" (₹799), and verify then provisioned
+       Enterprise (₹7,999) regardless; "bogus" crashed priceFor with a 500. */
+    if (planKey !== "enterprise") {
+      return res.status(400).json({ success: false, error: "invalid_plan" });
+    }
 
     if (!["monthly", "yearly"].includes(billingCycle)) {
       return res.status(400).json({ success: false, error: "invalid_billing_cycle" });

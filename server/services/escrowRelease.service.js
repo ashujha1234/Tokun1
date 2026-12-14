@@ -51,15 +51,19 @@ async function releaseEscrowToFreelancer(dealId, releasedBy, actor = null) {
     claimUpdate.autoReleasedAt = now;
   }
 
+  // new:false so the status before the claim is known — a failed release
+  // puts the deal back exactly there (see the catch below).
   const deal = await HireDeal.findOneAndUpdate(
     { _id: dealId, fundsStatus: "HELD_BY_TOKUN" },
     { $set: claimUpdate },
-    { new: true }
+    { new: false }
   );
 
   if (!deal) {
     throw new EscrowAlreadyReleasedError();
   }
+  const priorStatus = deal.status;
+  Object.assign(deal, claimUpdate);
 
   try {
     // The money is held by Razorpay as an on_hold transfer, so "release" means
@@ -188,7 +192,10 @@ async function releaseEscrowToFreelancer(dealId, releasedBy, actor = null) {
     await HireDeal.findByIdAndUpdate(dealId, {
       $set: {
         fundsStatus: "HELD_BY_TOKUN",
-        status: "WORK_SUBMITTED",
+        /* Back to where it was, not always WORK_SUBMITTED. A failed admin
+           release on a DISPUTED deal used to land it in WORK_SUBMITTED + HELD,
+           which the auto-release cron then paid out with the dispute open. */
+        status: priorStatus || "WORK_SUBMITTED",
         routeTransferError: String(err?.message || "release_failed").slice(0, 500),
       },
       $unset: {

@@ -23,6 +23,7 @@
 
 const { requireAuth } = require("../utils/auth");
 const express = require("express");
+const { publicUser } = require("../utils/publicUser");
 const User = require("../models/User");
 const Organization = require("../models/organization");
 const SubscriptionPeriod = require("../models/SubscriptionPeriod");
@@ -150,7 +151,7 @@ router.get("/", requireAuth, async (req, res) => {
 
     return res.json({
       success: true,
-      user,
+      user: publicUser(user),
       organization: org,
       // Pre-computed so the client doesn't have to re-derive the split (and get
       // the double-count wrong). See summarizeOrgTokens below.

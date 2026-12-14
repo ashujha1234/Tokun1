@@ -205,10 +205,14 @@ router.get("/:orderKind/:orderId/attachments/:index/download", requireAuth, asyn
  * arbitrary URL and have it stored as an attachment, because reads go through
  * blobName and the gated route above.
  */
-function normalizeBriefAttachments(raw) {
+function normalizeBriefAttachments(raw, uploaderId) {
   if (!Array.isArray(raw)) return [];
+  /* Only files the caller uploaded themselves (POST /upload names them
+     briefs/<uploaderId>/…). Any other blobName — a deliverable's, another
+     user's brief — would get a SAS minted for it by the download route. */
+  const ownPrefix = `briefs/${uploaderId}/`;
   return raw
-    .filter((f) => f && f.blobName)
+    .filter((f) => f && typeof f.blobName === "string" && f.blobName.startsWith(ownPrefix))
     .slice(0, BRIEF_MAX_FILES)
     .map((f) => ({
       url: String(f.url || ""),

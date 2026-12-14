@@ -93,11 +93,19 @@ router.post("/send-otp", async (req, res) => {
   try {
     const { email, name } = req.body;
     if (!email) return res.status(400).json({ success: false, error: "email_required" });
+    if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      return res.status(400).json({ success: false, error: "invalid_email" });
+    }
+    // One code a minute per address: this sends real email to whatever is typed.
+    const prior = otpStore.get(email.toLowerCase());
+    if (prior && prior.sentAt && Date.now() - prior.sentAt < 60 * 1000) {
+      return res.status(429).json({ success: false, error: "otp_recently_sent" });
+    }
 
     const otp = String(Math.floor(100000 + Math.random() * 900000));
     const expiresAt = Date.now() + 5 * 60 * 1000; // 5 minutes
 
-    otpStore.set(email.toLowerCase(), { otp, expiresAt, verified: false });
+    otpStore.set(email.toLowerCase(), { otp, expiresAt, verified: false, attempts: 0, sentAt: Date.now() });
 
     const html = buildOtpEmailHtml({ name: name || "there", otp });
     await sendEmail({
@@ -118,7 +126,7 @@ router.post("/send-otp", async (req, res) => {
 // POST /api/feedback/verify-otp
 router.post("/verify-otp", (req, res) => {
   const { email, otp } = req.body;
-  if (!email || !otp) return res.status(400).json({ success: false, error: "email_and_otp_required" });
+  if (typeof email !== "string" || !email || !otp) return res.status(400).json({ success: false, error: "email_and_otp_required" });
 
   const record = otpStore.get(email.toLowerCase());
   if (!record) return res.status(400).json({ success: false, error: "otp_not_found" });
@@ -126,7 +134,16 @@ router.post("/verify-otp", (req, res) => {
     otpStore.delete(email.toLowerCase());
     return res.status(400).json({ success: false, error: "otp_expired" });
   }
-  if (record.otp !== String(otp)) return res.status(400).json({ success: false, error: "otp_invalid" });
+  if (record.otp !== String(otp)) {
+    /* Five wrong guesses burn the code. It is six digits for five minutes with
+       no limit otherwise, which is guessable by brute force. */
+    record.attempts = (record.attempts || 0) + 1;
+    if (record.attempts >= 5) {
+      otpStore.delete(email.toLowerCase());
+      return res.status(429).json({ success: false, error: "otp_attempts_exceeded" });
+    }
+    return res.status(400).json({ success: false, error: "otp_invalid" });
+  }
 
   record.verified = true;
   res.json({ success: true });
@@ -191,11 +208,13 @@ router.post("/", upload.array("screenshots", 5), async (req, res) => {
 });
 
 // GET /api/feedback/my?email=user@example.com
-router.get("/my", async (req, res) => {
+// Own feedback only: the address comes from the session, never the query —
+// ?email= used to return anyone's feedback without a login.
+router.get("/my", requireAuth, async (req, res) => {
   try {
-    const { email } = req.query;
-    if (!email) return res.status(400).json({ success: false, error: "email_required" });
-    const feedbacks = await Feedback.find({ email: email.toLowerCase() }).sort({ createdAt: -1 });
+    const email = String(req.user?.email || "").toLowerCase();
+    if (!email) return res.json({ success: true, feedbacks: [] });
+    const feedbacks = await Feedback.find({ email }).sort({ createdAt: -1 });
     res.json({ success: true, feedbacks });
   } catch (err) {
     res.status(500).json({ success: false, error: "server_error" });

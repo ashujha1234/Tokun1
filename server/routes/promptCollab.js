@@ -801,7 +801,11 @@ router.get("/notifications", requireAuth, async (req, res) => {
  * =============================== */
 router.post("/notifications/read/:id", requireAuth, async (req, res) => {
   try {
-    const notif = await Notification.findById(req.params.id);
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, error: "invalid_id" });
+    }
+    // Only the recipient marks it read; any id used to work for anyone.
+    const notif = await Notification.findOne({ _id: req.params.id, receiverUserId: req.user._id });
     if (!notif) return res.status(404).json({ success: false, error: "not_found" });
     notif.read = true;
     await notif.save();
@@ -1128,6 +1132,10 @@ router.post("/sendCollabInvite", requireAuth, async (req, res) => {
   try {
     const { name, email, message, promptId , sessionId  } = req.body;
 
+    if (typeof email !== "string" || (sessionId !== undefined && typeof sessionId !== "string")) {
+      return res.status(400).json({ message: "Invalid invite" });
+    }
+
     if (!email || !message) {
       return res.status(400).json({
         message: "Email and message are required",
@@ -1145,6 +1153,12 @@ router.post("/sendCollabInvite", requireAuth, async (req, res) => {
     const senderId = req.user && req.user._id;
     if (!senderId) {
       return res.status(401).json({ message: "Unauthorized" });
+    }
+
+    // Only someone in the session can invite others into it.
+    const inSession = await CollabSession.exists({ sessionId, "participants.userId": senderId });
+    if (!inSession) {
+      return res.status(403).json({ message: "You can only invite people to your own collaboration session" });
     }
 
     // 1️⃣ Check if email exists in Tokun

@@ -2003,7 +2003,10 @@ router.post("/add", requireAuth, async (req, res) => {
     // 🔹 TEAM MEMBER LIMIT CHECK
     // -----------------------------
     const maxMembers = org.teamMembersLimit || PLANS.enterprise.features.teamMembersLimit || 0;
-    const currentMembersCount = org.members.length || 0;
+    /* Pending invitations hold a seat too. Counting members alone let an owner
+       send any number of invites across separate requests, and every accept
+       then became a member past the limit. */
+    const currentMembersCount = (org.members.length || 0) + (org.pendingInvites || 0);
 
     if (currentMembersCount + members.length > maxMembers) {
       return res.status(400).json({
@@ -2040,6 +2043,11 @@ router.post("/add", requireAuth, async (req, res) => {
       const existingUser = await User.findOne({ email: normEmail });
 
       if (existingUser) {
+        // The owner inviting themself would turn them into a Member of their own org.
+        if (String(existingUser._id) === String(req.user._id) || existingUser.role === "Owner") {
+          results.push({ email, success: false, error: "cannot_invite_owner" });
+          continue;
+        }
         if (existingUser.orgId && String(existingUser.orgId) !== String(org._id)) {
           results.push({ email, success: false, error: "user_belongs_to_another_org" });
           continue;
@@ -2240,6 +2248,9 @@ router.post("/invitations/:id/accept", requireAuth, async (req, res) => {
   const todayIST = getISTDateString();
 
   try {
+    if (!require("mongoose").isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, error: "invalid_invitation_id" });
+    }
     const invitation = await OrgInvitation.findById(req.params.id);
     if (!invitation) return res.status(404).json({ success: false, error: "invitation_not_found" });
 
@@ -2259,6 +2270,10 @@ router.post("/invitations/:id/accept", requireAuth, async (req, res) => {
     // Re-checked at accept time, not just at invite time — they may have joined
     // a different org in between.
     const me = await User.findById(req.user._id);
+    // An org owner never becomes a team member, of their own org or another.
+    if (me.role === "Owner" || me.userType === "ORG") {
+      return res.status(400).json({ success: false, error: "owner_cannot_join_as_member" });
+    }
     if (me.orgId && String(me.orgId) !== String(invitation.orgId)) {
       return res.status(400).json({
         success: false,
@@ -2269,6 +2284,12 @@ router.post("/invitations/:id/accept", requireAuth, async (req, res) => {
 
     const org = await Organization.findById(invitation.orgId);
     if (!org) return res.status(404).json({ success: false, error: "org_not_found" });
+
+    // Re-checked at accept: the seat must still exist when it is taken.
+    const seatLimit = org.teamMembersLimit || PLANS.enterprise.features.teamMembersLimit || 0;
+    if ((org.members?.length || 0) >= seatLimit) {
+      return res.status(400).json({ success: false, error: "team_member_limit_exceeded", maxAllowed: seatLimit });
+    }
 
     /* Only now does the account change. This is the work /add used to do
        immediately — moved behind the person's consent, which is also what stops
@@ -2337,6 +2358,9 @@ router.post("/invitations/:id/accept", requireAuth, async (req, res) => {
 /* POST /api/org/members/invitations/:id/decline */
 router.post("/invitations/:id/decline", requireAuth, async (req, res) => {
   try {
+    if (!require("mongoose").isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, error: "invalid_invitation_id" });
+    }
     const invitation = await OrgInvitation.findById(req.params.id);
     if (!invitation) return res.status(404).json({ success: false, error: "invitation_not_found" });
 
@@ -2384,6 +2408,9 @@ router.post("/invitations/:id/revoke", requireAuth, async (req, res) => {
       return res.status(403).json({ success: false, error: "not_org_owner" });
     }
 
+    if (!require("mongoose").isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, error: "invalid_invitation_id" });
+    }
     const invitation = await OrgInvitation.findById(req.params.id);
     if (!invitation) return res.status(404).json({ success: false, error: "invitation_not_found" });
     if (String(invitation.orgId) !== String(req.user.orgId)) {

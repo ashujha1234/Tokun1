@@ -261,10 +261,20 @@ router.post("/:orderKind/:orderId/cancel", requireAuth, async (req, res) => {
     }
 
     /* ── Case 3: buyer cancels mid-work → freeze and negotiate ────────────── */
-    await kind.model.updateOne(
-      { _id: orderId },
+    /* Claimed on the status just read, so two cancels sent together open one
+       dispute: only the request that moves it to DISPUTED goes on. The open-
+       dispute check above is a read and both used to pass it. */
+    const frozen = await kind.model.updateOne(
+      { _id: orderId, status: order.status },
       { $set: { status: "DISPUTED", cancelledBy: "buyer", cancelReason: reason } }
     );
+    if (frozen.modifiedCount === 0) {
+      return res.status(409).json({
+        success: false,
+        error: "dispute_already_open",
+        message: "This booking is already being cancelled — open it to see where it stands.",
+      });
+    }
 
     const dispute = await EscrowDispute.create({
       orderKind,
@@ -277,6 +287,7 @@ router.post("/:orderKind/:orderId/cancel", requireAuth, async (req, res) => {
       raisedBy: "buyer",
       reason,
       status: "OPEN",
+      statusBeforeDispute: order.status,
     });
 
     await Notification.create({
@@ -656,13 +667,20 @@ router.post("/:orderKind/:orderId/dispute/withdraw", requireAuth, async (req, re
     dispute.resolvedAt = new Date();
     await dispute.save();
 
-    // Back to where it was before the cancellation. WORK_SUBMITTED would
-    // restart the auto-release clock from the original submission, which by now
-    // may be long past — IN_PROGRESS is the honest state: the work exists but
-    // is no longer sitting in review.
+    /* Back to where it was before the cancellation. Always IN_PROGRESS used
+       to throw away a submission the freelancer had already made, so they had
+       to submit the same work again. If it was in review, it goes back to
+       review with a FRESH clock — the old workSubmittedAt may be long past and
+       would make the auto-release cron pay out immediately. Disputes opened
+       before statusBeforeDispute existed keep the old behaviour. */
+    const before = dispute.statusBeforeDispute;
+    const restore =
+      before === "WORK_SUBMITTED"
+        ? { status: "WORK_SUBMITTED", workSubmittedAt: new Date() }
+        : { status: before === "REVISION_REQUESTED" ? "REVISION_REQUESTED" : "IN_PROGRESS" };
     await kind.model.updateOne(
       { _id: orderId },
-      { $set: { status: "IN_PROGRESS", cancelledBy: "", cancelReason: "" } }
+      { $set: { ...restore, cancelledBy: "", cancelReason: "" } }
     );
 
     await Notification.create({

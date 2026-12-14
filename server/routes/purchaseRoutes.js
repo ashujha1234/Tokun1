@@ -468,6 +468,9 @@ router.get("/seller-payout-status/:promptId", async (req, res) => {
 router.post("/create-order/:promptId", requireAuth, blockIfSuspended, blockOrgTeamMemberPurchase, async (req, res) => {
   try {
     const { promptId } = req.params;
+    if (!mongoose.isValidObjectId(promptId)) {
+      return res.status(400).json({ success: false, error: "invalid_prompt_id" });
+    }
 
     const prompt = await Prompt.findById(promptId);
     if (!prompt) {
@@ -475,6 +478,11 @@ router.post("/create-order/:promptId", requireAuth, blockIfSuspended, blockOrgTe
         success: false,
         error: "prompt_not_found",
       });
+    }
+
+    // Same rule as the cart: a seller cannot buy their own listing.
+    if (String(prompt.userId) === String(req.user._id)) {
+      return res.status(400).json({ success: false, error: "cannot_buy_own_prompt" });
     }
 
     /* Is this listing allowed to be sold at all?
@@ -1613,6 +1621,10 @@ router.post("/:purchaseId/refund-request", requireAuth, refundUpload.array("atta
       return res.status(400).json({ success: false, error: "reason_required" });
     }
 
+    if (!mongoose.isValidObjectId(purchaseId)) {
+      return res.status(400).json({ success: false, error: "invalid_purchase_id" });
+    }
+
     const purchase = await Purchase.findOne({ _id: purchaseId, buyer: req.user._id }).populate(
       "prompt",
       "title userId"
@@ -1620,6 +1632,17 @@ router.post("/:purchaseId/refund-request", requireAuth, refundUpload.array("atta
 
     if (!purchase) {
       return res.status(404).json({ success: false, error: "purchase_not_found" });
+    }
+
+    /* Only a completed, paid purchase has money to give back. Free and
+       unpaid purchases used to be accepted here and only failed at admin
+       approval, after filling the queue and emailing the team. */
+    const refundable = +Math.max(
+      0,
+      Number(purchase.pricePaid || 0) - Number(purchase.platformFee || 0) - Number(purchase.platformFeeGst || 0)
+    ).toFixed(2);
+    if (purchase.paymentStatus !== "SUCCESS" || refundable <= 0) {
+      return res.status(400).json({ success: false, error: "not_refundable" });
     }
 
     if (purchase.refundStatus !== "NONE") {
@@ -1643,6 +1666,18 @@ router.post("/:purchaseId/refund-request", requireAuth, refundUpload.array("atta
        Failures here are swallowed deliberately: the refund request itself is
        what the buyer came to file, and losing it because a screenshot upload
        failed would be a far worse outcome than recording it without images. */
+    /* Claim the purchase before anything is written. The status check above is
+       a read, and five requests sent at once all passed it and created five
+       approvable RefundRequests for one payment. Only the request that flips
+       NONE → REQUESTED here goes on. */
+    const claimed = await Purchase.updateOne(
+      { _id: purchase._id, buyer: req.user._id, refundStatus: "NONE" },
+      { $set: { refundStatus: "REQUESTED" } }
+    );
+    if (claimed.modifiedCount === 0) {
+      return res.status(400).json({ success: false, error: "refund_already_requested" });
+    }
+
     let attachments = [];
     if (req.files?.length) {
       try {
@@ -1654,7 +1689,9 @@ router.post("/:purchaseId/refund-request", requireAuth, refundUpload.array("atta
       }
     }
 
-    const refundRequest = await RefundRequest.create({
+    let refundRequest;
+    try {
+    refundRequest = await RefundRequest.create({
       purchase: purchase._id,
       buyer: req.user._id,
       seller: purchase.prompt.userId,
@@ -1681,16 +1718,13 @@ router.post("/:purchaseId/refund-request", requireAuth, refundUpload.array("atta
 
          Both fees are 0 on purchases made before they existed, so those still
          refund in full, exactly as they were sold. */
-      refundAmount: +Math.max(
-        0,
-        Number(purchase.pricePaid || 0) -
-          Number(purchase.platformFee || 0) -
-          Number(purchase.platformFeeGst || 0)
-      ).toFixed(2),
+      refundAmount: refundable,
     });
-
-    purchase.refundStatus = "REQUESTED";
-    await purchase.save();
+    } catch (createErr) {
+      // Give the claim back so the buyer can try again.
+      await Purchase.updateOne({ _id: purchase._id, refundStatus: "REQUESTED" }, { $set: { refundStatus: "NONE" } });
+      throw createErr;
+    }
 
     await notifyAdmins({
       type: "ADMIN_REFUND_REQUESTED",

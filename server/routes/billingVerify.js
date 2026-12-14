@@ -669,6 +669,7 @@ const razorpay = require("../utils/razorpay");
 
 const SubscriptionPeriod = require("../models/SubscriptionPeriod");
 const Payment = require("../models/Payment");
+const { priceFor } = require("../config/plans");
 const User = require("../models/User");
 const Organization = require("../models/organization");
 const PlatformWallet = require("../models/PlatformWallet");
@@ -942,6 +943,15 @@ router.post("/verifypayment", async (req, res) => {
        ORG PLAN (ENTERPRISE)
     ==================================================== */
     if (payment.kind === "ORG") {
+      /* An org payment only ever buys Enterprise, at Enterprise's price. Checked
+         here as well as at order creation, so a row created before that check
+         existed cannot be redeemed for more than it paid for. */
+      if (
+        payment.planKey !== "enterprise" ||
+        Number(payment.amount) !== priceFor("enterprise", payment.billingCycle)
+      ) {
+        return res.status(400).json({ success: false, error: "plan_amount_mismatch" });
+      }
       const org = await Organization.findById(payment.orgId);
       if (!org)
         return res

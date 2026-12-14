@@ -1469,7 +1469,8 @@ const COMPARISON_ROWS: { label: string; free: Cell; pro: Cell; ent: Cell }[] = [
   /* Per server/config/plans.js usageModes: Free tracks a monthly total only;
      Pro and Enterprise also break usage down by section. */
   { label: "Section-wise token usage", free: false, pro: true, ent: true },
-  { label: "Extra tokens", free: false, pro: "50,000 for ₹200", ent: "1,00,000 for ₹199" },
+  // Bundle sizes and prices from server/config/plans.js features.extraTokens.
+  { label: "Extra tokens", free: false, pro: "50,000 for ₹400", ent: "1,00,000 for ₹799" },
   { label: "Email support", free: true, pro: true, ent: true },
   { label: "Chat support", free: false, pro: true, ent: true },
   { label: "Phone support", free: "9:00–18:00, Mon–Sun", pro: "9:00–18:00, Mon–Sun", ent: "24/7 dedicated" },

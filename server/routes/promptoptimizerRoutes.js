@@ -233,6 +233,7 @@ const mongoose = require("mongoose");
 const router = express.Router();
 const PromptOptimizer = require("../models/PromptOptimizer");
 const LLMProvider = require("../models/LLMProvider");
+const tokenizer = require("../utils/tokenizer");
 const { requireAuth } = require("../utils/auth");
 const { PLANS } = require("../config/plans");
 
@@ -270,7 +271,10 @@ async function enforcePromptOptimizerHistoryLimit(user) {
   if (!plan || !plan.historyEntries || plan.historyEntries === "unlimited") return;
 
   const cap = plan.historyEntries;
-  const filter = { userId: user._id, orgId: user.orgId || null };
+  /* createdBy is the owner field PromptOptimizer actually has. This filtered
+     on userId/orgId, which the schema doesn't define, so the count was always
+     0 and free accounts kept unlimited history. */
+  const filter = { createdBy: user._id };
   const existingCount = await PromptOptimizer.countDocuments(filter);
 
   if (existingCount >= cap) {
@@ -335,10 +339,18 @@ router.post("/", requireAuth, async (req, res) => {
     const provider = await LLMProvider.findOne({ name: llmProviderName });
     if (!provider) return res.status(404).json({ success: false, error: "llm_provider_not_found" });
 
-    const amount = Number(tokensUsed);
-    if (tokensUsed && (!Number.isFinite(amount) || amount <= 0)) {
+    const claimed = Number(tokensUsed);
+    if (!Number.isFinite(claimed) || claimed < 0) {
       return res.status(400).json({ success: false, error: "tokensUsed_required_positive_number" });
     }
+    /* The client reports what it spent, but never less than the text itself
+       costs. `tokensUsed: 0` used to save with nothing deducted, and any number
+       sent was taken as the charge. */
+    const model = process.env.OPENAI_STREAM_MODEL || "gpt-4o-mini";
+    const floor =
+      tokenizer.countTokens(String(inputPrompt), model).tokens +
+      tokenizer.countTokens(String(outputPrompt), model).tokens;
+    const amount = Math.max(Math.ceil(claimed), floor, 1);
  
     /*
     // If tokens were updated, we need to spend them and check daily quota
