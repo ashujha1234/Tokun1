@@ -4,6 +4,12 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- Google Tag Manager (GTM-5JRSWRCF). One index.html serves every route,
+         so this covers the home page and every other page.
+         The container loads straight from Google; the dataLayer/gtag setup is
+         in public/gtm-boot.js because the CSP blocks inline <script>. -->
+    <script src="/gtm-boot.js"></script>
+    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-5JRSWRCF"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>TOKUN - Optimize Your AI Prompts</title>
     <meta name="description" content="TOKUN helps you optimize your prompts to reduce token count while preserving meaning for AI language models." />
@@ -63,6 +69,11 @@
   </head>
 
   <body>
+    <!-- Google Tag Manager (noscript) -->
+    <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-5JRSWRCF"
+    height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+    <!-- End Google Tag Manager (noscript) -->
+
     <div id="root"></div>
 
     <!-- Razorpay Checkout is NOT loaded here.

@@ -2479,8 +2479,9 @@ io.use(async (socket, next) => {
     const payload = jwt.verify(String(token), process.env.JWT_SECRET, { algorithms: ["HS256"] });
 
     if (payload.type === "admin") {
-      const admin = await AdminUser.findById(payload.sub).select("email isActive").lean();
+      const admin = await AdminUser.findById(payload.sub).select("email isActive tokenVersion").lean();
       if (!admin || admin.isActive === false) return next(new Error("unauthorized"));
+      if (Number(payload.tv || 0) !== Number(admin.tokenVersion || 0)) return next(new Error("unauthorized"));
       socket.data.userId = String(admin._id);
       socket.data.isAdmin = true;
       socket.data.name = admin.email || "Admin";

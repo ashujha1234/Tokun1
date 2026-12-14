@@ -510,6 +510,8 @@ router.post("/auth/reset-password", otpLimiter, async (req, res) => {
     }
 
     admin.passwordHash = await bcrypt.hash(newPassword, 10);
+    // A reset ends every session the old password opened.
+    admin.tokenVersion = Number(admin.tokenVersion || 0) + 1;
 
     /* Everything that could let the old state through is cleared in the same
        write:
@@ -544,6 +546,25 @@ router.post("/auth/reset-password", otpLimiter, async (req, res) => {
  * Body: { currentPassword, newEmail?, newPassword? }
  * Requires the admin's current password to change either their email or password.
  */
+/**
+ * POST /api/admin/auth/logout
+ *
+ * Ends this admin's sessions everywhere, not just in this browser: bumping
+ * tokenVersion makes every admin token issued so far fail its next request.
+ * Clearing localStorage alone would leave a copied or stolen token working
+ * for the rest of its 12 hours.
+ */
+router.post("/auth/logout", requireAuth, async (req, res) => {
+  try {
+    if (!req.isAdmin) return res.status(403).json({ success: false, error: "forbidden" });
+    await AdminUser.updateOne({ _id: req.user._id }, { $inc: { tokenVersion: 1 } });
+    return res.json({ success: true });
+  } catch (err) {
+    console.error("admin logout error:", err);
+    return res.status(500).json({ success: false, error: "server_error" });
+  }
+});
+
 router.patch("/auth/profile", requireAuth, async (req, res) => {
   try {
     if (!req.isAdmin) {
@@ -588,6 +609,7 @@ router.patch("/auth/profile", requireAuth, async (req, res) => {
         return res.status(400).json({ success: false, error: "password_too_short" });
       }
       admin.passwordHash = await bcrypt.hash(String(newPassword), 10);
+      admin.tokenVersion = Number(admin.tokenVersion || 0) + 1;
     }
 
     await admin.save();

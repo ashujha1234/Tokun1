@@ -98,6 +98,10 @@ async function requireAuth(req, res, next) {
       if (!admin || admin.isActive === false) {
         return res.status(401).json({ success: false, error: "unauthorized" });
       }
+      // Logged out or password changed since this token was issued.
+      if (Number(payload.tv || 0) !== Number(admin.tokenVersion || 0)) {
+        return res.status(401).json({ success: false, error: "session_revoked" });
+      }
       req.user = admin;
       req.isAdmin = true;
       return next();
@@ -198,6 +202,7 @@ async function optionalAdmin(req, _res, next) {
     // admin must lose the wider payload on their very next request.
     const admin = await AdminUser.findById(payload.sub);
     if (!admin || admin.isActive === false) return next();
+    if (Number(payload.tv || 0) !== Number(admin.tokenVersion || 0)) return next();
 
     req.user = admin;
     req.isAdmin = true;

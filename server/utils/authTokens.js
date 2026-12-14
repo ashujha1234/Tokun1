@@ -101,7 +101,7 @@ function signUserToken(user) {
 }
 
 function signAdminToken(admin) {
-  return jwt.sign({ sub: String(admin._id), type: "admin" }, process.env.JWT_SECRET, {
+  return jwt.sign({ sub: String(admin._id), type: "admin", tv: Number(admin.tokenVersion || 0) }, process.env.JWT_SECRET, {
     expiresIn: ADMIN_TOKEN_TTL,
   });
 }

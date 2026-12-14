@@ -7,6 +7,11 @@ const AdminUserSchema = new mongoose.Schema(
 
     role: { type: String, default: "ADMIN" }, // ADMIN / SUPER_ADMIN (future)
     isActive: { type: Boolean, default: true },
+    /* Session revocation, the admin twin of User.tokenVersion. Every admin
+       token carries the value it was signed with (`tv`); bumping this — on
+       logout or a password change — makes every token issued before it fail
+       on its next request, on every device. */
+    tokenVersion: { type: Number, default: 0 },
     lastLoginAt: { type: Date, default: null },
 
     /* ── Second factor ───────────────────────────────────────────────────────

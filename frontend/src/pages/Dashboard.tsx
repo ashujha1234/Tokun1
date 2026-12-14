@@ -13954,6 +13954,7 @@ import {
   Package,
   LineChart,
   UserRound,
+  LogOut,
   CheckCircle2,
   XCircle,
   ShieldCheck,
@@ -14027,6 +14028,7 @@ import { adminNotificationHref } from "@/lib/adminNotificationRoutes";
    hadn't. window.confirm/alert covered a few of them, which blocks the tab and
    can't render the reason field a suspension now needs. */
 import { toast } from "@/hooks/use-toast";
+import { logoutAdmin } from "@/lib/adminAuth";
 
 // ✅ ADD reports here
 // "withdrawals" was removed — the money view an admin actually needs is
@@ -22794,7 +22796,17 @@ const WithdrawalsView = () => {
   >
     Account
   </DropdownMenuItem>
-
+  <DropdownMenuSeparator className="bg-white/10" />
+  <DropdownMenuItem
+    onClick={async () => {
+      await logoutAdmin(API_BASE);
+      window.location.replace("/admin-login");
+    }}
+    className="cursor-pointer gap-2 text-red-300 focus:bg-red-500/10 focus:text-red-200"
+  >
+    <LogOut className="h-4 w-4" />
+    Log out
+  </DropdownMenuItem>
 </DropdownMenuContent>
 
 </DropdownMenu>
