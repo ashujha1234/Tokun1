@@ -366,6 +366,8 @@ const { requireAuth, blockIfSuspended } = require("../utils/auth");
 const HireDeal = require("../models/HireDeal");
 const Notification = require("../models/Notification");
 const Message = require("../models/Message");
+const Conversation = require("../models/Conversation");
+const mongoose = require("mongoose");
 const { releaseEscrowToFreelancer, EscrowAlreadyReleasedError } = require("../services/escrowRelease.service");
 const { actorFromReq } = require("../utils/activityLogger");
 const { checkPayoutReady, buildHeldTransfer } = require("../utils/routeEscrow");
@@ -551,6 +553,22 @@ router.post("/create-proposal", requireAuth, blockIfSuspended, async (req, res) 
         success: false,
         error: "freelancerId and conversationId are required",
       });
+    }
+
+    if (!mongoose.isValidObjectId(freelancerId) || !mongoose.isValidObjectId(conversationId)) {
+      return res.status(400).json({ success: false, error: "invalid_id" });
+    }
+
+    /* The deal's chat must be the one between THESE two people. Every deal
+       message (counter, accept, decline, payment cards) is written to chatId
+       and pushed live, so a foreign conversationId let a client post into a
+       thread they are not even in. */
+    const convoOk = await Conversation.exists({
+      _id: conversationId,
+      participants: { $all: [req.user._id, freelancerId] },
+    });
+    if (!convoOk) {
+      return res.status(400).json({ success: false, error: "conversation_mismatch" });
     }
 
     if (String(freelancerId) === String(req.user._id)) {
@@ -1108,9 +1126,31 @@ router.post("/:dealId/accept", requireAuth, async (req, res) => {
       });
     }
 
+    /* Claimed atomically on the status, so two accepts at the same moment
+       can't both succeed (that posted two payment cards and two notifications).
+       Accepting the original terms also withdraws the freelancer's own pending
+       counter — otherwise the deal sat at the old price with a live counter
+       card still offering a different one. */
+    const hadPendingCounter = deal.counterOffer?.status === "PENDING";
+    const acceptedAt = new Date();
+    const claimed = await HireDeal.updateOne(
+      { _id: deal._id, status: "PENDING_ACCEPTANCE" },
+      {
+        $set: {
+          status: "ACCEPTED_WAITING_PAYMENT",
+          acceptedAt,
+          ...(hadPendingCounter
+            ? { "counterOffer.status": "WITHDRAWN", "counterOffer.respondedAt": acceptedAt }
+            : {}),
+        },
+      }
+    );
+    if (!claimed.modifiedCount) {
+      return res.status(409).json({ success: false, error: "This proposal is already processed" });
+    }
     deal.status = "ACCEPTED_WAITING_PAYMENT";
-    deal.acceptedAt = new Date();
-    await deal.save();
+    deal.acceptedAt = acceptedAt;
+    if (hadPendingCounter) deal.counterOffer.status = "WITHDRAWN";
 
     // ✅ FIXED: correct fields for Message model (conversationId + sender)
     await Message.create({

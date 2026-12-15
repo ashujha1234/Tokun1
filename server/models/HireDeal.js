@@ -529,7 +529,7 @@ const HireDealSchema = new mongoose.Schema(
       budget: { type: Number, default: null },
       targetDate: { type: Date, default: null },
       explanation: { type: String, default: "" },
-      status: { type: String, enum: ["", "PENDING", "ACCEPTED", "DECLINED"], default: "" },
+      status: { type: String, enum: ["", "PENDING", "ACCEPTED", "DECLINED", "WITHDRAWN"], default: "" },
       proposedAt: { type: Date, default: null },
       respondedAt: { type: Date, default: null },
     },

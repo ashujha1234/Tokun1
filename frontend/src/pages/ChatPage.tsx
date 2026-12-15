@@ -6213,9 +6213,13 @@ function CounterProposalCard({
   const serverStatus = sameCounter ? liveDeal?.counterOffer?.status : undefined;
   const [localStatus, setLocalStatus] = useState<"PENDING" | "ACCEPTED" | "DECLINED" | null>(null);
   const [busy, setBusy] = useState(false);
-  const status: "PENDING" | "ACCEPTED" | "DECLINED" =
+  // WITHDRAWN: the creator accepted the original terms instead, which closes
+  // their own pending counter.
+  const status: "PENDING" | "ACCEPTED" | "DECLINED" | "WITHDRAWN" =
     localStatus ||
-    (serverStatus === "ACCEPTED" || serverStatus === "DECLINED" ? serverStatus : (data?.status || "PENDING"));
+    (serverStatus === "ACCEPTED" || serverStatus === "DECLINED" || serverStatus === "WITHDRAWN"
+      ? serverStatus
+      : (data?.status || "PENDING"));
   // A newer counter on the same deal makes this one stale.
   const superseded = !!liveDeal?.counterOffer?.proposedAt && !sameCounter && status === "PENDING";
 
@@ -6285,6 +6289,10 @@ function CounterProposalCard({
               style={{ flex: "1 1 130px", height: 49, borderRadius: 8, border: "1px solid rgba(255,255,255,0.12)", background: "#242424", color: "#FFFFFF", cursor: "pointer", fontWeight: 400, fontSize: 15 }}>
               Decline
             </button>
+          </div>
+        ) : status === "WITHDRAWN" ? (
+          <div style={{ height: 48, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "rgba(255,255,255,0.6)", fontWeight: 500, fontSize: 13 }}>
+            Withdrawn — the original terms were accepted
           </div>
         ) : (
           <div style={{ height: 48, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", background: status === "ACCEPTED" ? "rgba(25,230,108,0.1)" : "rgba(255,80,80,0.1)", border: `1px solid ${status === "ACCEPTED" ? "rgba(25,230,108,0.25)" : "rgba(255,80,80,0.25)"}`, color: status === "ACCEPTED" ? "#19E66C" : "#FF5050", fontWeight: 600, fontSize: 14 }}>

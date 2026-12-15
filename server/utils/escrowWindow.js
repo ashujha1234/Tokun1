@@ -94,6 +94,12 @@ function validateTargetDate(targetDate, from = new Date()) {
   }
 
   const days = Math.ceil((target - from) / (24 * 60 * 60 * 1000));
+  /* Today is fine; yesterday is not. A past date made the deal overdue from
+     the moment it was created, and the deadline checks then refuse the very
+     approval the client is trying to give. */
+  if (days < 0) {
+    return { ok: false, days, error: "target_date_in_past", message: "The delivery date can't be in the past." };
+  }
   if (days > MAX_DELIVERY_DAYS) {
     return {
       ok: false,

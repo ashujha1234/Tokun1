@@ -285,7 +285,11 @@ router.get("/", requireAuth, requireAdmin, async (req, res) => {
 // GET /api/feedback/top — only feedback an admin has explicitly approved for the landing page
 router.get("/top", async (req, res) => {
   try {
-    const approved = await Feedback.find({ showOnLanding: true }).sort({ createdAt: -1 }).limit(9);
+    // Public and unauthenticated: never the submitter's email or internal notes.
+    const approved = await Feedback.find({ showOnLanding: true })
+      .select("experience name role rating createdAt")
+      .sort({ createdAt: -1 })
+      .limit(9);
     res.json({ success: true, count: approved.length, feedbacks: approved });
   } catch (err) {
     res.status(500).json({ success: false, error: "server_error" });

@@ -446,17 +446,31 @@ async function runPromptMediaValidation(promptId) {
     const { score, basis, bases } = await scoreMatchDetail(aiDescription, prompt.promptText);
     const status = statusForScore(score);
 
-    prompt.mediaValidation.status = status;
-    prompt.mediaValidation.score = score;
-    prompt.mediaValidation.aiDescription = aiDescription;
-    prompt.mediaValidation.checkedAt = new Date();
-    prompt.mediaValidation.error = null;
-    // Which comparison produced the score, and what the others said. The only
-    // way to retune the thresholds against real uploads instead of guessing —
-    // see scoreMatchDetail.
-    prompt.mediaValidation.scoreBasis = basis;
-    prompt.mediaValidation.scoreBreakdown = bases;
-    await prompt.save();
+    /* Written only if the prompt is STILL "pending". The vision + embedding
+       calls take seconds, and an admin who approved or rejected in that window
+       had their decision overwritten (approved → flagged: the prompt vanished
+       from the marketplace and the seller got an "under review" notice right
+       after being approved). Every caller sets "pending" before starting this,
+       so anything else means a human has decided — leave it, and send no
+       review notices either. */
+    const written = await Prompt.updateOne(
+      { _id: prompt._id, "mediaValidation.status": "pending" },
+      {
+        $set: {
+          "mediaValidation.status": status,
+          "mediaValidation.score": score,
+          "mediaValidation.aiDescription": aiDescription,
+          "mediaValidation.checkedAt": new Date(),
+          "mediaValidation.error": null,
+          // Which comparison produced the score, and what the others said. The
+          // only way to retune the thresholds against real uploads instead of
+          // guessing — see scoreMatchDetail.
+          "mediaValidation.scoreBasis": basis,
+          "mediaValidation.scoreBreakdown": bases,
+        },
+      }
+    );
+    if (!written.modifiedCount) return;
 
     /* Both of these need a human, and both must reach an admin.
        This used to fire for "flagged" only. "pending_review" — the middling
@@ -489,11 +503,20 @@ async function runPromptMediaValidation(promptId) {
     }
   } catch (err) {
     console.error("Prompt media validation failed:", promptId?.toString?.(), err.message);
-    prompt.mediaValidation.status = "pending_review";
-    prompt.mediaValidation.checkedAt = new Date();
-    prompt.mediaValidation.error = err.message;
+    let parked = false;
     try {
-      await prompt.save();
+      // Same guard as above: never overwrite a decision an admin made meanwhile.
+      const r = await Prompt.updateOne(
+        { _id: prompt._id, "mediaValidation.status": "pending" },
+        {
+          $set: {
+            "mediaValidation.status": "pending_review",
+            "mediaValidation.checkedAt": new Date(),
+            "mediaValidation.error": err.message,
+          },
+        }
+      );
+      parked = r.modifiedCount > 0;
     } catch (saveErr) {
       console.error("Failed to persist media validation failure state:", saveErr.message);
     }
@@ -502,6 +525,7 @@ async function runPromptMediaValidation(promptId) {
        OpenAI outage. The upload is now parked waiting for a human and, before
        this, nobody was told. That is the case most likely to strand a seller
        indefinitely, so it is the one that most needs to reach an admin. */
+    if (!parked) return;
     await notifyAdmins({
       type: "ADMIN_PROMPT_REVIEW",
       promptId: prompt._id,

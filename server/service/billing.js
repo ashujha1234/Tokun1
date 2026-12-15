@@ -82,7 +82,8 @@ async function renewUserPlanFromDue(user) {
   const plan = PLANS[user.plan];
   user.monthlyTokensCap = plan.monthlyTokens;
   user.monthlyTokensUsed = 0;
-  user.extraTokensRemaining = 0;
+  // extraTokensRemaining is kept: extra tokens are bought separately now, and
+  // renewing must not wipe a bundle the user paid for (orgs already keep theirs).
   user.sectionUsage = {};
   user.historyEntriesThisPeriod = 0;
 

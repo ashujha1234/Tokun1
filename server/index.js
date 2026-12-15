@@ -830,8 +830,24 @@ const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
    forever and enforces nothing. Four limiters in this codebase had that bug and
    two of them (routes/adminRoutes.js otpLimiter, resendLimiter) were doing
    nothing at all. It fails silently and looks correct, so check the argument. */
-const userOrIpKey = (req) =>
-  req.user?._id ? `u:${req.user._id}` : ipKeyGenerator(req.ip);
+/* The limiters run before any route's requireAuth, so req.user is never set
+   here — the key used to fall back to the IP for everyone, the exact NAT
+   problem described above. The bearer token is verified directly instead
+   (signature only, no DB read; revocation is still enforced by requireAuth on
+   the route). A forged or expired token keys by IP like an anonymous call. */
+const userOrIpKey = (req) => {
+  if (req.user?._id) return `u:${req.user._id}`;
+  const auth = req.headers.authorization || "";
+  if (auth.startsWith("Bearer ")) {
+    try {
+      const p = jwt.verify(auth.slice(7), process.env.JWT_SECRET, { algorithms: ["HS256"] });
+      if (p?.sub) return `${p.type === "admin" ? "a" : "u"}:${p.sub}`;
+    } catch {
+      /* fall through to IP */
+    }
+  }
+  return ipKeyGenerator(req.ip);
+};
 
 /* Catch-all. 600 per 5 minutes is ~2 requests/second sustained — far above any
    real session (a heavy page load is a few dozen calls) and far below what a
@@ -2536,8 +2552,13 @@ io.use(async (socket, next) => {
       return next();
     }
 
-    const user = await User.findById(payload.sub).select("name email").lean();
-    if (!user) return next(new Error("unauthorized"));
+    /* Same revocation rules as requireAuth. Checking only that the user exists
+       let a token killed by "log out everywhere" (tokenVersion bump), or one
+       belonging to a deleted account, keep a live chat socket for the rest of
+       its lifetime. */
+    const user = await User.findById(payload.sub).select("name email tokenVersion isDeleted").lean();
+    if (!user || user.isDeleted) return next(new Error("unauthorized"));
+    if (Number(payload.tv || 0) !== Number(user.tokenVersion || 0)) return next(new Error("unauthorized"));
     socket.data.userId = String(user._id);
     socket.data.isAdmin = false;
     socket.data.name = user.name || user.email || "Someone";
@@ -2547,11 +2568,16 @@ io.use(async (socket, next) => {
   }
 });
 
-/** Is this socket's user a participant of this chat conversation? */
-async function canJoinConversation(socket, conversationId) {
+/** Is this socket's user a participant of this chat conversation?
+ *
+ *  Admins may READ any thread (join-chat — chat logs are escrow dispute
+ *  evidence) but `write` callers (send-message, message:read) must be real
+ *  participants. Letting the admin bypass cover writes put AdminUser-authored
+ *  messages into private user-to-user threads, which then read as evidence. */
+async function canJoinConversation(socket, conversationId, { write = false } = {}) {
   const uid = socket.data.userId;
   if (!uid) return false;
-  if (socket.data.isAdmin) return true;
+  if (socket.data.isAdmin) return !write;
   try {
     const convo = await Conversation.findById(conversationId)
       .select("participants")
@@ -2691,8 +2717,8 @@ io.on("connection", (socket) => {
      participant of the conversation it is writing to. */
   socket.on("send-message", async ({ conversationId, text, clientId }) => {
     try {
-      if (!conversationId || !userId || !String(text || "").trim()) return;
-      if (!(await canJoinConversation(socket, conversationId))) return;
+      if (!conversationId || !userId || typeof text !== "string" || !text.trim()) return;
+      if (!(await canJoinConversation(socket, conversationId, { write: true }))) return;
 
       const senderId = userId;
 
@@ -2785,7 +2811,7 @@ io.on("connection", (socket) => {
       // one account mark another account's messages as read.
       const readerId = userId;
       if (!conversationId || !readerId) return;
-      if (!(await canJoinConversation(socket, conversationId))) return;
+      if (!(await canJoinConversation(socket, conversationId, { write: true }))) return;
 
       const result = await Message.updateMany(
         {
@@ -2916,19 +2942,27 @@ io.on("connection", (socket) => {
   socket.on("join-session", async (payload) => {
     try {
       const sessionId = cleanSessionId(payload?.sessionId);
-      if (!sessionId) return;
+      if (!sessionId || !userId) return;
+
+      /* Sessions are created only by POST /api/prompt-collab/start, and only
+         the owner, people they invited, and existing participants get in. This
+         used to create a row for any id it was given (even from an anonymous
+         socket) and let anyone who knew the id read and overwrite the text.
+         The room is joined only AFTER the check, so a refused socket hears
+         nothing. */
+      const session = await CollabSession.findOne({ sessionId });
+      const uid = String(userId);
+      const allowed =
+        !!session &&
+        (String(session.ownerId || "") === uid ||
+          (session.invited || []).some((id) => String(id) === uid) ||
+          (session.participants || []).some((p) => String(p.userId) === uid));
+      if (!allowed) {
+        socket.emit("session-error", { sessionId, error: "not_invited" });
+        return;
+      }
 
       socket.join(String(sessionId));
-
-      let session = await CollabSession.findOne({ sessionId });
-
-      if (!session) {
-        session = await CollabSession.create({
-          sessionId,
-          text: "",
-          participants: userId ? [{ userId }] : [],
-        });
-      }
 
       /* Resolved at handshake from the verified token, not looked up here and
          never sent by the client — this name appears next to what the person

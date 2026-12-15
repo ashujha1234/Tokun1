@@ -740,6 +740,78 @@ router.post("/verifypayment", async (req, res) => {
        So a paid row is only "done" if the SubscriptionPeriod it should have
        created exists. If it doesn't, fall through and provision — the steps
        below are safe to re-run, and this is the only path that can repair it. */
+    /* ====================================================
+       EXTRA TOKEN BUNDLE
+       Handled before the subscription idempotency check below, which keys on
+       a SubscriptionPeriod that a bundle never creates. Idempotency here is
+       the atomic created→paid claim: only the request that flips the row
+       credits the tokens, so a replay (or two verifies racing) adds nothing.
+    ==================================================== */
+    if (payment.kind === "EXTRA_TOKENS") {
+      const { PLANS } = require("../config/plans");
+      const bundle = PLANS[payment.planKey]?.features?.extraTokens;
+      if (
+        !bundle ||
+        Number(payment.tokens) !== Number(bundle.bundle) ||
+        Number(payment.amount) !== Number(bundle.price)
+      ) {
+        return res.status(400).json({ success: false, error: "bundle_amount_mismatch" });
+      }
+
+      const claimed = await Payment.findOneAndUpdate(
+        { _id: payment._id, status: "created" },
+        {
+          $set: {
+            status: "paid",
+            processedAt: new Date(),
+            razorpay_payment_id: paymentId,
+            razorpay_signature: signature,
+          },
+        },
+        { new: true }
+      );
+      if (!claimed) {
+        return res.json({ success: true, alreadyProcessed: true, kind: "EXTRA_TOKENS" });
+      }
+
+      const tokens = Number(payment.tokens);
+      let balance;
+      try {
+        if (payment.orgId) {
+          const org = await Organization.findByIdAndUpdate(
+            payment.orgId,
+            { $inc: { orgExtraTokensRemaining: tokens } },
+            { new: true }
+          );
+          if (!org) throw new Error("org_not_found");
+          balance = { orgExtraTokensRemaining: org.orgExtraTokensRemaining };
+        } else {
+          const u = await User.findByIdAndUpdate(
+            payment.userId,
+            { $inc: { extraTokensRemaining: tokens } },
+            { new: true }
+          );
+          if (!u) throw new Error("user_not_found");
+          balance = { extraTokensRemaining: u.extraTokensRemaining };
+        }
+      } catch (creditErr) {
+        /* Put the row back so the next verify (the buyer retrying, or support)
+           credits it, instead of leaving a paid bundle that never arrived. */
+        await Payment.updateOne({ _id: payment._id }, { $set: { status: "created", processedAt: null } });
+        console.error("extra tokens credit failed:", creditErr);
+        return res.status(500).json({ success: false, error: "credit_failed" });
+      }
+
+      res.json({ success: true, kind: "EXTRA_TOKENS", added: tokens, ...balance });
+
+      PlatformWallet.recordCommission(payment.amount, {
+        source: "subscription",
+        refId: payment._id,
+        description: `Extra tokens (${tokens.toLocaleString("en-IN")})`,
+      }).catch((revErr) => console.error("⚠️ PlatformWallet record failed (extra tokens):", revErr.message));
+      return;
+    }
+
     if (payment.status === "paid") {
       const alreadyProvisioned = await SubscriptionPeriod.exists({ paymentId: payment._id });
       if (alreadyProvisioned) {

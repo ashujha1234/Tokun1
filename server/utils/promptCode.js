@@ -315,11 +315,16 @@ function buildCodeMeta(assets) {
 
   if (first) {
     const lines = String(first.content || "").split("\n");
+    /* At most a third of the snippet, and never more than TEASER_LINES. A flat
+       12 lines meant any snippet of 12 lines or fewer — a lot of real paid
+       snippets — went out in full to people who hadn't bought it. A 1–2 line
+       snippet shows nothing. */
+    const shown = Math.min(TEASER_LINES, Math.floor(lines.length / 3));
     preview = lines
-      .slice(0, TEASER_LINES)
+      .slice(0, shown)
       .map((l) => (l.length > TEASER_LINE_CHARS ? `${l.slice(0, TEASER_LINE_CHARS)}…` : l))
       .join("\n");
-    previewTruncated = lines.length > TEASER_LINES;
+    previewTruncated = shown < lines.length;
   }
 
   return {

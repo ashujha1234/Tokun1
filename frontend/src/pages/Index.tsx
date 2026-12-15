@@ -482,8 +482,8 @@ const Index = () => {
 
         {/* Smartgen Section */}
         <section id="smartgen" className="py-8">
-          <div className="mb-8 mx-auto text-center w-[701px]">
-            <p className="text-white text-[32px] leading-[100%]" style={{ letterSpacing: "0%" }}>
+          <div className="mb-8 mx-auto text-center w-full max-w-[701px] px-4">
+            <p className="text-white text-[24px] sm:text-[32px] leading-[120%] sm:leading-[100%]" style={{ letterSpacing: "0%" }}>
               <span style={{ fontFamily: "Inter", fontWeight: 600 }}>Smartgen – Get detailed prompts for{" "}</span>
               <span style={{ fontFamily: "DM Serif Text", fontWeight: 400, fontStyle: "italic" }}>any topic</span>
               <span style={{ fontFamily: "Inter", fontWeight: 600 }}>.</span>

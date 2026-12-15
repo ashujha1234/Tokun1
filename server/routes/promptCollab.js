@@ -602,6 +602,7 @@ const { siteUrl } = require("../utils/siteUrl");
 // routes/prompt-collab.js
 const express = require("express");
 const mongoose = require("mongoose"); // ✅ FIX
+const crypto = require("crypto");
 const router = express.Router();
 const Notification = require("../models/Notification");
 const SharedPrompt = require("../models/SharedPrompt");
@@ -647,6 +648,9 @@ router.post("/team/request/:promptId", requireAuth, async (req, res) => {
     if (user.userType !== "TM" || !user.orgId)
       return res.status(403).json({ success: false, error: "not_team_member" });
 
+    if (!mongoose.isValidObjectId(promptId))
+      return res.status(400).json({ success: false, error: "invalid_prompt_id" });
+
     const prompt = await Prompt.findById(promptId);
     if (!prompt || prompt.deleted)
       return res.status(404).json({ success: false, error: "prompt_not_found" });
@@ -677,6 +681,18 @@ router.post("/org/suggest/:promptId", requireAuth, async (req, res) => {
 
     if (user.userType !== "ORG" || user.role !== "Owner")
       return res.status(403).json({ success: false, error: "not_org_owner" });
+
+    if (!mongoose.isValidObjectId(promptId) || !mongoose.isValidObjectId(memberId)) {
+      return res.status(400).json({ success: false, error: "invalid_id" });
+    }
+
+    /* Only to people in this owner's org. Without this an org owner could push
+       an ORG_SUGGEST, with any message text, to any account on the platform. */
+    const org = await Organization.findById(user.orgId).select("members").lean();
+    const isMember = (org?.members || []).some((m) => String(m.userId) === String(memberId));
+    if (!isMember) {
+      return res.status(403).json({ success: false, error: "not_org_member" });
+    }
 
     const prompt = await Prompt.findById(promptId);
     if (!prompt || prompt.deleted)
@@ -713,6 +729,9 @@ router.post("/org/share/:promptId", requireAuth, async (req, res) => {
        share silently never happened. */
     if (user.userType !== "ORG" || !["Owner", "Admin"].includes(user.role))
       return res.status(403).json({ success: false, error: "not_org_owner" });
+
+    if (!mongoose.isValidObjectId(promptId))
+      return res.status(400).json({ success: false, error: "invalid_prompt_id" });
 
     const org = await Organization.findById(user.orgId);
     if (!org) return res.status(404).json({ success: false, error: "org_not_found" });
@@ -1084,9 +1103,11 @@ router.get("/shared/team", requireAuth, async (req, res) => {
 
 router.post("/start", requireAuth, async (req, res) => {
   try {
-    // 1️⃣ Check if user already has an active session
+    /* Reuse only a session this user STARTED. Matching on participants handed
+       back someone else's session to anyone who had once joined it (by invite,
+       or before join was locked down). */
     const existing = await CollabSession.findOne({
-      "participants.userId": req.user._id,
+      ownerId: req.user._id,
       isActive: true,
     });
 
@@ -1099,12 +1120,16 @@ router.post("/start", requireAuth, async (req, res) => {
     }
 
     // 2️⃣ Create NEW session
-    const sessionId = new mongoose.Types.ObjectId().toString();
+    /* Random, not an ObjectId. An ObjectId is timestamp + per-process value +
+       counter, so from your own session id you can step back to everyone
+       else's — QA found a victim's session in 41 guesses. */
+    const sessionId = crypto.randomBytes(16).toString("hex");
 
     const session = await CollabSession.create({
-      sessionId,          // ✅ UNIQUE
+      sessionId,
       text: "",
       isActive: true,
+      ownerId: req.user._id,
       participants: [{ userId: req.user._id }],
     });
 
@@ -1155,8 +1180,19 @@ router.post("/sendCollabInvite", requireAuth, async (req, res) => {
       return res.status(401).json({ message: "Unauthorized" });
     }
 
-    // Only someone in the session can invite others into it.
-    const inSession = await CollabSession.exists({ sessionId, "participants.userId": senderId });
+    if (promptId !== undefined && promptId !== null && promptId !== "" && !mongoose.isValidObjectId(promptId)) {
+      return res.status(400).json({ message: "Invalid promptId" });
+    }
+
+    // Only the person who started the session (or, for sessions created before
+    // ownerId existed, someone in it) can invite others into it.
+    const inSession = await CollabSession.exists({
+      sessionId,
+      $or: [
+        { ownerId: senderId },
+        { ownerId: null, "participants.userId": senderId },
+      ],
+    });
     if (!inSession) {
       return res.status(403).json({ message: "You can only invite people to your own collaboration session" });
     }
@@ -1198,6 +1234,9 @@ const finalMessage = `${senderName} invited you to collaborate on a prompt in To
     }
 
     const notification = await Notification.create(notificationPayload);
+
+    // The invite is what lets them through join-session.
+    await CollabSession.updateOne({ sessionId }, { $addToSet: { invited: receiverUser._id } });
 
     // 3️⃣ Send email invite
     try {
@@ -1251,7 +1290,6 @@ const finalMessage = `${senderName} invited you to collaborate on a prompt in To
     console.error("Error in sendCollabInvite:", err);
     return res.status(500).json({
       message: "Something went wrong while sending collab invite",
-      error: err.message,
     });
   }
 });

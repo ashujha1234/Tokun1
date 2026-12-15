@@ -108,6 +108,7 @@ const fs = require("fs");
 const multer = require("multer");
 const Service = require("../models/Service");
 const ServiceOrder = require("../models/ServiceOrder");
+const Conversation = require("../models/Conversation");
 // Used to verify a chosen sub-category actually belongs to the chosen category,
 // and to build the service-detail breadcrumb.
 const Category = require("../models/Category");
@@ -1000,6 +1001,22 @@ router.post("/:serviceId/book", requireAuth, blockIfSuspended, async (req, res) 
       return res.status(400).json({ success: false, error: "cannot_book_own_service" });
     }
 
+    /* Order messages are written to chatId and pushed live, so it must be the
+       conversation between this buyer and this seller — not any thread id the
+       client sends. Optional: a booking without a chat is still allowed. */
+    if (conversationId) {
+      if (!mongoose.Types.ObjectId.isValid(conversationId)) {
+        return res.status(400).json({ success: false, error: "invalid_conversation_id" });
+      }
+      const convoOk = await Conversation.exists({
+        _id: conversationId,
+        participants: { $all: [req.user._id, service.userId] },
+      });
+      if (!convoOk) {
+        return res.status(400).json({ success: false, error: "conversation_mismatch" });
+      }
+    }
+
     const amount = Number(service.price);
     if (!amount || amount <= 0) {
       return res.status(400).json({ success: false, error: "invalid_service_price" });
@@ -1349,6 +1366,17 @@ router.post("/orders/:orderId/create-payment-order", requireAuth, blockIfSuspend
 
     if (order.paymentStatus === "PAID") {
       return res.status(400).json({ success: false, error: "already_paid" });
+    }
+
+    /* Only a live, unpaid booking of a listing that is still on sale can be
+       paid. A cancelled or expired order, or one whose service the seller has
+       since archived or unpublished, used to go straight to Razorpay. */
+    if (order.status !== "PENDING_PAYMENT") {
+      return res.status(400).json({ success: false, error: "order_not_payable", status: order.status });
+    }
+    const liveService = await Service.exists({ _id: order.serviceId, status: "published" });
+    if (!liveService) {
+      return res.status(400).json({ success: false, error: "service_unavailable" });
     }
 
     if (!(order.ndaBuyerUrl && order.ndaSellerUrl)) {

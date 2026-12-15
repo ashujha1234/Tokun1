@@ -165,8 +165,12 @@ router.get("/deal/:dealId", requireAuth, async (req, res) => {
         return res.status(404).json({ success: false, error: "not_found" });
       }
     }
+    /* A party sees only the report THEY filed. Returning whichever report
+       existed handed the reported person the reporter's id and private
+       description, and showed them "reported" on their own button. */
     const existing = await Report.findOne({
       hireDealId: req.params.dealId,
+      ...(req.isAdmin ? {} : { reportedBy: req.user._id }),
     }).lean();
 
     return res.json({

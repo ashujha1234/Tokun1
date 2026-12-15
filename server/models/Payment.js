@@ -4,9 +4,16 @@ const mongoose = require("mongoose");
 const PaymentSchema = new mongoose.Schema(
   {
     // Common
-    kind: { type: String, enum: ["USER", "ORG"], required: true },
+    // EXTRA_TOKENS: a one-off token bundle on top of an active Pro (user) or
+    // Enterprise (org) plan. No billing cycle; `tokens` is what it credits.
+    kind: { type: String, enum: ["USER", "ORG", "EXTRA_TOKENS"], required: true },
     planKey: { type: String, required: true },               // 'free'|'pro'|'enterprise'
-    billingCycle: { type: String, enum: ["monthly","yearly"], required: true },
+    billingCycle: {
+      type: String,
+      enum: ["monthly", "yearly"],
+      required: function () { return this.kind !== "EXTRA_TOKENS"; },
+    },
+    tokens: { type: Number, default: null },
     amount: { type: Number, required: true },                // paise
     currency: { type: String, default: "INR" },
 

@@ -210,4 +210,91 @@ const receipt = `tokun_org-${org._id.toString().slice(-6)}-${Date.now()}`;
   }
 });
 
+/* Extra token bundle — the "Extra Tokens" row on the pricing page.
+
+   Pro (individual): 50,000 tokens for ₹400, added to extraTokensRemaining.
+   Enterprise (org owner): 1,00,000 tokens for ₹799, added to the org's
+   orgExtraTokensRemaining, which raises what the owner can assign to members.
+
+   Bundle and price come from config/plans.js only; nothing in the body decides
+   either. The plan must be active — extras top up a plan, they don't replace
+   one. Tokens are credited in billingVerify once the payment is verified. */
+router.post("/create/extra-tokens", requireAuth, async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(401).json({ success: false, error: "unauthorized" });
+
+    let target;
+    if (user.userType === "ORG") {
+      if (user.role !== "Owner" || !user.orgId) {
+        return res.status(403).json({ success: false, error: "not_org_owner" });
+      }
+      const org = await Organization.findById(user.orgId);
+      if (!org) return res.status(404).json({ success: false, error: "org_not_found" });
+      if (org.plan !== "enterprise" || org.subscriptionStatus !== "active") {
+        return res.status(403).json({ success: false, error: "enterprise_plan_required" });
+      }
+      target = { kind: "ORG", planKey: "enterprise", orgId: org._id };
+    } else if (user.userType === "IND") {
+      if (user.plan !== "pro" || user.subscriptionStatus !== "active") {
+        return res.status(403).json({
+          success: false,
+          error: "pro_plan_required",
+          message: "Extra tokens are available on an active Pro plan.",
+        });
+      }
+      target = { kind: "USER", planKey: "pro", orgId: null };
+    } else {
+      // Team members draw from the org pool; the owner buys for the org.
+      return res.status(403).json({ success: false, error: "ask_org_owner" });
+    }
+
+    const bundle = PLANS[target.planKey]?.features?.extraTokens;
+    if (!bundle?.bundle || !bundle?.price) {
+      return res.status(400).json({ success: false, error: "extra_tokens_unavailable" });
+    }
+
+    const amount = Math.round(bundle.price * 100); // paise
+    const receipt = `tokun_xt-${user._id.toString().slice(-6)}-${Date.now()}`;
+    const order = await razorpay.orders.create({
+      amount,
+      currency: "INR",
+      receipt,
+      notes: {
+        project: "Tokun",
+        kind: "EXTRA_TOKENS",
+        target: target.kind,
+        planKey: target.planKey,
+        tokens: String(bundle.bundle),
+        userId: String(user._id),
+        ...(target.orgId ? { orgId: String(target.orgId) } : {}),
+      },
+    });
+
+    const payment = await Payment.create({
+      kind: "EXTRA_TOKENS",
+      userId: user._id,
+      orgId: target.orgId,
+      planKey: target.planKey,
+      tokens: bundle.bundle,
+      amount: amount / 100,
+      currency: "INR",
+      razorpay_order_id: order.id,
+      status: "created",
+    });
+
+    return res.json({
+      success: true,
+      order,
+      key: razorpay.key_id,
+      paymentId: payment._id,
+      tokens: bundle.bundle,
+      price: bundle.price,
+    });
+  } catch (e) {
+    console.error("orders/extra-tokens", e);
+    return res.status(500).json({ success: false, error: "server_error" });
+  }
+});
+
 module.exports = router;

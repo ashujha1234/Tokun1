@@ -1147,6 +1147,7 @@ import { withTokunBranding } from "@/lib/razorpayTheme";
 import { useMode } from "@/contexts/ModeContext";
 import { MODE_UI_ENABLED } from "@/lib/mode";
 import { ensureRazorpay } from "@/lib/razorpayCheckout";
+import BuyExtraTokensButton from "@/components/BuyExtraTokensButton";
 
 const GRADIENT = "linear-gradient(270deg,#FF14EF 0%, #1A73E8 100%)";
 const GRAD = "linear-gradient(270deg, #1A73E8 0%, #FF14EF 100%)";
@@ -1821,6 +1822,21 @@ function SubscriptionsSection({
           onUpgrade(upgradeTarget, annual);
         }}
       />
+
+      {/* Extra token bundle on top of an active plan. The server decides the
+          bundle and price (config/plans.js); these labels mirror it. */}
+      {String(user?.subscriptionStatus || "active") === "active" &&
+        (currentPlanKey === "Pro" && user?.userType !== "ORG" ? (
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-3 text-[12px] text-white/60">
+            <span>Running low? Top up without changing plan.</span>
+            <BuyExtraTokensButton label="Buy 50,000 extra tokens · ₹400" />
+          </div>
+        ) : currentPlanKey === "Enterprise" && user?.userType === "ORG" && user?.role === "Owner" ? (
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-3 text-[12px] text-white/60">
+            <span>Adds to your organization's token pool.</span>
+            <BuyExtraTokensButton label="Buy 1,00,000 extra tokens · ₹799" />
+          </div>
+        ) : null)}
 
       <div className="mt-6 mb-5 flex items-center justify-center gap-4 text-[12px]">
         <span className="leading-none text-white/80">Billed monthly</span>

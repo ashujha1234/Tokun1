@@ -13,6 +13,15 @@ const CollabSessionSchema = new mongoose.Schema({
      last and "last" differed per machine. */
   rev: { type: Number, default: 0 },
   isActive: { type: Boolean, default: true },
+
+  /* Who started it, and who they invited. join-session admits only these two
+     plus people already in `participants`. Before this, any socket that knew
+     a sessionId could join, read and overwrite the text — and sessionIds were
+     ObjectIds, which are guessable from your own (timestamp + counter). Old
+     sessions have no ownerId; they fall back to the participants list. */
+  ownerId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+  invited: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+
   participants: [
     {
       userId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
