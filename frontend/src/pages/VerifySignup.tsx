@@ -1,5 +1,6 @@
 // import { useEffect, useState } from "react";
 import { authError } from "@/lib/authErrors";
+import { pushGtmEvent } from "@/lib/gtm";
 // import { Link, useNavigate, useSearchParams } from "react-router-dom";
 // import { Button } from "@/components/ui/button";
 // import { Input } from "@/components/ui/input";
@@ -679,6 +680,14 @@ export default function VerifySignup() {
       clearStoredReferral();
 
       persistAuth(json);
+
+      // GTM "sign_up" — the account now exists. Pushed here, at verify, because
+      // that is the only moment signup is actually complete (see lib/gtm.ts).
+      pushGtmEvent("sign_up", {
+        method: "email_otp",
+        user_type: signupUserType || json?.user?.userType || undefined,
+        referred: Boolean(body.referralCode),
+      });
 
       if (json?.user?.role === "Admin" || json?.user?.userType === "Admin") {
         localStorage.setItem("showAddMemberPopup", "true");

@@ -5,6 +5,7 @@
 
 // // import { useState } from "react";
 import { authError } from "@/lib/authErrors";
+import { pushGtmEvent } from "@/lib/gtm";
 // // import { Link, useNavigate } from "react-router-dom";
 // // import { Input } from "@/components/ui/input";
 // // import { toast } from "@/components/ui/use-toast";
@@ -722,7 +723,12 @@ const Login = () => {
   <div className="mt-9 text-center space-y-3">
     <p className="text-[14px] text-white/90 leading-relaxed">
       Don't have an account?{" "}
-      <Link to="/signup" className="text-[#2F80FF] font-medium">
+      <Link
+        to="/signup"
+        id="login-create-account-mobile"
+        className="text-[#2F80FF] font-medium"
+        onClick={() => pushGtmEvent("create_account_click", { placement: "login_mobile" })}
+      >
         Create one
       </Link>
     </p>
@@ -751,7 +757,16 @@ const Login = () => {
             </h1>
             <p className="mt-2 text-[20px] font-normal text-white">
               Don’t have an account?{" "}
-              <Link to="/signup" className="text-[#1EAEDB] hover:underline">
+              {/* IDs differ per layout: both layouts are in the DOM at once
+                  (one hidden by CSS), and an id must be unique. GTM can match
+                  either with "Click ID starts with login-create-account", or
+                  use the create_account_click event (lib/gtm.ts). */}
+              <Link
+                to="/signup"
+                id="login-create-account-desktop"
+                className="text-[#1EAEDB] hover:underline"
+                onClick={() => pushGtmEvent("create_account_click", { placement: "login_desktop" })}
+              >
                 Create one
               </Link>
             </p>
