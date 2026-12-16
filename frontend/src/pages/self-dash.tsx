@@ -1148,6 +1148,7 @@ import { useMode } from "@/contexts/ModeContext";
 import { MODE_UI_ENABLED } from "@/lib/mode";
 import { ensureRazorpay } from "@/lib/razorpayCheckout";
 import BuyExtraTokensButton from "@/components/BuyExtraTokensButton";
+import { pushGtmPurchase } from "@/lib/gtm";
 
 const GRADIENT = "linear-gradient(270deg,#FF14EF 0%, #1A73E8 100%)";
 const GRAD = "linear-gradient(270deg, #1A73E8 0%, #FF14EF 100%)";
@@ -2332,6 +2333,15 @@ const startUserSubscriptionPurchase = async (
 
     const verified = await verifyUserPayment(checkoutRes);
 
+    // verifyUserPayment throws on failure, so this is a confirmed payment.
+    pushGtmPurchase({
+      transactionId: String(data.order?.id || checkoutRes.razorpay_order_id),
+      value: Number(data.order?.amount || 0) / 100,
+      itemName: `${plan} plan`,
+      itemCategory: "subscription",
+      planName: planKey,
+    });
+
     applyPlanFromVerify(verified);
     // Already on the dashboard — put the plan they just bought in front of
     // them rather than leaving them on whichever tab they started from.
@@ -2432,6 +2442,14 @@ const startEnterpriseSubscriptionPurchase = async (annual: boolean) => {
         verifyJson?.error || `verify_org_failed_${verifyRes.status}`
       );
     }
+
+    pushGtmPurchase({
+      transactionId: String(data.order?.id || checkoutRes.razorpay_order_id),
+      value: Number(data.order?.amount || 0) / 100,
+      itemName: "Enterprise plan",
+      itemCategory: "subscription",
+      planName: "enterprise",
+    });
 
     applyPlanFromVerify(verifyJson);
     setActiveTab("subscription");

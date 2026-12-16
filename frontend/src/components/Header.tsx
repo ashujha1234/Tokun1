@@ -2609,6 +2609,7 @@ import DetailsPrompt, { type MarketplacePrompt } from "@/components/DetailsPromp
 import { fetchPromptDetails } from "@/lib/promptDetails";
 import { withTokunBranding } from "@/lib/razorpayTheme";
 import { ensureRazorpay } from "@/lib/razorpayCheckout";
+import { pushGtmPurchase } from "@/lib/gtm";
 // The one site bar. A signed-out visitor gets it instead of everything in this
 // file, and it is the SAME component the landing page renders.
 import SiteNav from "@/components/SiteNav";
@@ -3726,6 +3727,13 @@ const doCheckout = async () => {
           "color:#22c55e;font-weight:700;",
           verifyData
         );
+        pushGtmPurchase({
+          transactionId: String(order.id),
+          value: Number(order.amount || 0) / 100,
+          itemName: "Cart checkout",
+          itemCategory: "cart",
+          quantity: Array.isArray(prompts) && prompts.length ? prompts.length : 1,
+        });
         toast({
   title: "Checkout complete",
   description: "Your products are now available.",

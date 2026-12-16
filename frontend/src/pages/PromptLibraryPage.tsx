@@ -15,6 +15,7 @@ import DetailsPrompt from "@/components/DetailsPrompt";
 import PurchaseConfirmModal from "@/components/PurchaseConfirmModal";
 import { releaseCheckoutHold } from "@/lib/referral";
 import { withTokunBranding } from "@/lib/razorpayTheme";
+import { pushGtmPurchase } from "@/lib/gtm";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCart } from "@/contexts/CartContext";
 import { ensureRazorpayOrToast } from "@/lib/razorpayCheckout";
@@ -998,6 +999,12 @@ const PromptMarketplacePage = () => {
             });
             const vb = await vr.json();
             if (vb?.success) {
+              pushGtmPurchase({
+                transactionId: String(order.id),
+                value: Number(order.amount || 0) / 100,
+                itemName: String(detailsP.title || "Prompt"),
+                itemCategory: "prompt",
+              });
               setPurchasedPrompts((prev) => (prev.includes(promptId) ? prev : [...prev, promptId]));
               setDetailsOpen(false);
               toast({ title: "Payment successful", description: "You now own this product." });

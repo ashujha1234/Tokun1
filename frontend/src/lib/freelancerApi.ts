@@ -13,6 +13,8 @@
 // is a UI surface that has to render *something* — a form that unmounts on a
 // network blip is worse than one showing an error line with the typing intact.
 
+import { pushGtmEvent } from "@/lib/gtm";
+
 const API_BASE = (
   (import.meta as any).env?.VITE_API_URL || "http://localhost:5000"
 ).replace(/\/$/, "");
@@ -375,11 +377,16 @@ export function saveFreelancerDraft(draft: ProfileDraft, token: string) {
  * DRAFT → ACTIVE. The profile goes live immediately; nothing is queued for an
  * admin. Fails with `errors` listing what's still missing.
  */
-export function activateFreelancerProfile(token: string) {
-  return request<{ profile: FreelancerProfile }>(`/api/freelancer/me/activate`, {
+export async function activateFreelancerProfile(token: string) {
+  const res = await request<{ profile: FreelancerProfile }>(`/api/freelancer/me/activate`, {
     method: "POST",
     token,
   });
+  /* GTM: onboarding is complete when the profile is live and hireable. Pushed
+     here rather than in each caller (the wizard and the profile page both
+     activate), so neither can forget it. */
+  if (res.ok) pushGtmEvent("onboarding_complete", { onboarding_type: "super_creator" });
+  return res;
 }
 
 /* ─────────────────────────── intro video ─────────────────────────── */

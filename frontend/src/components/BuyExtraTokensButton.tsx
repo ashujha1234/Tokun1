@@ -3,6 +3,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "@/components/ui/use-toast";
 import { ensureRazorpay } from "@/lib/razorpayCheckout";
 import { withTokunBranding } from "@/lib/razorpayTheme";
+import { pushGtmPurchase } from "@/lib/gtm";
 
 const API_BASE =
   ((import.meta as any).env?.VITE_API_URL as string | undefined)?.replace(/\/$/, "") || "";
@@ -81,6 +82,12 @@ export default function BuyExtraTokensButton({ label }: { label: string }) {
         return;
       }
 
+      pushGtmPurchase({
+        transactionId: String(data.order.id),
+        value: Number(data.order.amount || 0) / 100,
+        itemName: "Extra tokens",
+        itemCategory: "extra_tokens",
+      });
       refreshQuota?.()?.catch?.(() => {});
       toast({
         title: "Extra tokens added",

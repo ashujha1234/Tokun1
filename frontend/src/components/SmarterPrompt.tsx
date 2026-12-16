@@ -14,6 +14,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "@/components/ui/use-toast";
 import { isOutOfTokens, TOKEN_LIMIT_TOAST } from "@/lib/tokenGate";
 import SaveButton from "@/components/SaveButton";
+import { pushGtmEvent } from "@/lib/gtm";
 
 /* ─── Types ──────────────────────────────────────────────────────────────── */
 interface SmarterPromptProps {
@@ -1023,6 +1024,7 @@ export default function SmarterPrompt({onPromptGenerated, onUseInOptimizer}: Sma
       warnIfQuotaSaveFailed(saveRes);
       setSmartgenDocId(saveRes.id ?? null);
       onPromptGenerated?.(result);
+      pushGtmEvent("use_ai_tool", { tool_name: "smartgen", tool_category: "productivity" });
 
     } catch(err) {
       if ((err as Error).name==="AbortError") { setIsGenerating(false); return; }
@@ -1037,6 +1039,7 @@ export default function SmarterPrompt({onPromptGenerated, onUseInOptimizer}: Sma
         warnIfQuotaSaveFailed(saveRes);
         setSmartgenDocId(saveRes.id ?? null);
         onPromptGenerated?.(clean);
+        pushGtmEvent("use_ai_tool", { tool_name: "smartgen", tool_category: "productivity" });
       } catch(fe) {
         toast({title:"Generation failed",description:(fe as Error).message});
       }
@@ -1116,6 +1119,7 @@ export default function SmarterPrompt({onPromptGenerated, onUseInOptimizer}: Sma
         warnIfQuotaSaveFailed(saveRes);
         setSmartgenDocId(saveRes.id ?? null);
         onPromptGenerated?.(data.prompt);
+        pushGtmEvent("use_ai_tool", { tool_name: "doc_to_prompt", tool_category: "productivity" });
       } else {
         toast({ title: "Converted to Markdown", description: `${data.charCount?.toLocaleString?.() ?? ""} characters ready.` });
       }

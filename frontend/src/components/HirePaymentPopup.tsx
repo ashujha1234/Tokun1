@@ -2,6 +2,7 @@ import { X } from "lucide-react";
 import { toast } from "@/components/ui/use-toast";
 import { withTokunBranding } from "@/lib/razorpayTheme";
 import { ensureRazorpay } from "@/lib/razorpayCheckout";
+import { pushGtmPurchase } from "@/lib/gtm";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5000").replace(/\/$/, "");
 
@@ -114,6 +115,13 @@ export default function HirePaymentPopup({
           if (!verifyRes.ok || !verifyData.success) {
             throw new Error(verifyData.error || "Payment verification failed");
           }
+
+          pushGtmPurchase({
+            transactionId: String(data.order.id),
+            value: Number(data.order.amount || 0) / 100,
+            itemName: String(notification.meta?.title || "Hire payment"),
+            itemCategory: "hire",
+          });
 
           toast({
             title: "Payment successful",

@@ -1332,6 +1332,7 @@ import { Sparkles, Check, X, Loader2, Lightbulb, Copy, History, UserPlus } from 
 import ModalComponent from "@/components/ModalComponent";
 import { saveItem } from "@/lib/savedCollections";
 import { isOutOfTokens, TOKEN_LIMIT_TOAST } from "@/lib/tokenGate";
+import { pushGtmEvent } from "@/lib/gtm";
 import type { OptimizeUsage } from "@/services/llmService";
   import { socket } from "@/lib/socket";
 interface OptimizationOption {
@@ -2198,6 +2199,8 @@ const handleConfirmEndSession = () => {
       setOptimizationOption({ ...option, tokens, words });
       setOptimizerDocId(saved?.id ?? null);
       onOptimize(option.text, tokens, words, uniq.slice(0, 3), undefined);
+      // GTM: a completed, charged optimisation — not a button press.
+      pushGtmEvent("use_ai_tool", { tool_name: "prompt_optimizer", tool_category: "productivity" });
 
       /* 6) And to whoever we're collaborating with.
 

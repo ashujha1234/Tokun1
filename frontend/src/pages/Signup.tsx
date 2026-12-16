@@ -1272,6 +1272,7 @@ import { toast } from "@/components/ui/use-toast";
 import { ArrowLeft, User, Briefcase } from "lucide-react";
 import BackLink from "@/components/ui/BackLink";
 import { isNonEmpty, isValidEmail } from "@/lib/validators";
+import { pushGtmEvent } from "@/lib/gtm";
 
 const Signup = () => {
   const [name, setName] = useState("");
@@ -1391,6 +1392,10 @@ const Signup = () => {
           throw e;
         }
       }
+
+      // GTM: signup form accepted and a code sent — the top of the signup
+      // funnel. "sign_up" itself fires later, on OTP verify (VerifySignup.tsx).
+      pushGtmEvent("sign_up_start", { method: "email_otp", user_type: body.userType });
 
       if (data.otp) {
         console.log("%c[DEV ONLY] OTP:", "color:#34d399;font-weight:bold", data.otp);

@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { Check, Loader2 } from "lucide-react";
 import { isValidEmail } from "@/lib/validators";
+import { pushGtmEvent } from "@/lib/gtm";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5000").replace(/\/$/, "");
 
@@ -71,6 +72,7 @@ export default function NewsletterSubscribe({
 
       setState("done");
       setMessage(data.message || "You're subscribed. We'll keep you posted.");
+      pushGtmEvent("generate_lead", { lead_type: "newsletter", source });
       // Kept so the confirmation can name it — `email` itself is cleared, and an
       // address the person can read back is what makes this feel finished.
       setConfirmedFor(value);

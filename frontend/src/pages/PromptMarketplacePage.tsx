@@ -494,6 +494,7 @@ import {
 } from "@/lib/orgRoles";
 import "./PromptMarketplace.css";
 import { withTokunBranding } from "@/lib/razorpayTheme";
+import { pushGtmPurchase } from "@/lib/gtm";
 
 type Prompt = {
   id: string;
@@ -3613,6 +3614,13 @@ const filteredPrompts = prompts.filter((p) => {
             const vb = await vr.json();
          if (vb?.success) {
   const purchasedId = prompt.id;
+
+  pushGtmPurchase({
+    transactionId: String(order.id),
+    value: Number(order.amount || 0) / 100,
+    itemName: prompt.title,
+    itemCategory: "prompt",
+  });
 
   setPurchasedPrompts((prev) =>
     prev.includes(purchasedId) ? prev : [...prev, purchasedId]

@@ -3110,6 +3110,7 @@ import {
 import { openBriefAttachment } from "@/lib/escrowApi";
 import { withTokunBranding } from "@/lib/razorpayTheme";
 import { ensureRazorpayOrToast } from "@/lib/razorpayCheckout";
+import { pushGtmPurchase } from "@/lib/gtm";
 import { useDealRecord, ndaFullySigned, sideOf } from "@/hooks/useDealRecord";
 import { useBodyScrollLock } from "@/hooks/useBodyScrollLock";
 const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5000").replace(/\/$/, "");
@@ -4461,6 +4462,13 @@ const CARD_BG = "#161A18";
               throw new Error(verifyData.error || "Payment verification failed");
             }
 
+            pushGtmPurchase({
+              transactionId: String(order.id),
+              value: Number(order.amount || 0) / 100,
+              itemName: String(data?.title || "Hire payment"),
+              itemCategory: "hire",
+            });
+
             setPayState("paid");
           } catch (err: any) {
             console.error("Verify error:", err);
@@ -4974,6 +4982,13 @@ function ServiceOrderCard({
             if (!verifyRes.ok || !verifyData.success) {
               throw new Error(verifyData.error || "Payment verification failed");
             }
+
+            pushGtmPurchase({
+              transactionId: String(order.id),
+              value: Number(order.amount || 0) / 100,
+              itemName: String(data?.title || data?.serviceTitle || "Service booking"),
+              itemCategory: "service",
+            });
 
             setPayState("paid");
           } catch (err: any) {

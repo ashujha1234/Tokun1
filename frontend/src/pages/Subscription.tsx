@@ -673,6 +673,7 @@ import { withTokunBranding } from "@/lib/razorpayTheme";
    pricing page was the one place that didn't. */
 import { toast } from "@/components/ui/use-toast";
 import { ensureRazorpay } from "@/lib/razorpayCheckout";
+import { pushGtmPurchase } from "@/lib/gtm";
 
 type PlanKey = "Free" | "Pro" | "Enterprise";
 type ServerPlanKey = "free" | "pro";
@@ -1011,6 +1012,15 @@ export default function Subscription() {
 
       const verified = await verifyUserPayment(checkoutRes);
 
+      // verifyUserPayment throws on failure, so this is a confirmed payment.
+      pushGtmPurchase({
+        transactionId: String(data.order?.id || checkoutRes.razorpay_order_id),
+        value: Number(data.order?.amount || 0) / 100,
+        itemName: `${plan} plan`,
+        itemCategory: "subscription",
+        planName: planKey,
+      });
+
       console.log("%c[Subscribe] 🎉 IND purchase complete", "color:#22c55e;font-weight:700;");
 
       finishPurchase(verified);
@@ -1107,6 +1117,14 @@ export default function Subscription() {
       }
 
       console.log("[Subscribe/ORG] ✅ verify success:", vJson);
+
+      pushGtmPurchase({
+        transactionId: String(data.order?.id || checkoutRes.razorpay_order_id),
+        value: Number(data.order?.amount || 0) / 100,
+        itemName: "Enterprise plan",
+        itemCategory: "subscription",
+        planName: ENTERPRISE_PLAN_KEY,
+      });
 
       finishPurchase(vJson);
     } catch (e: any) {

@@ -87,6 +87,7 @@ import SiteNav, { TokunLogo } from '@/components/SiteNav'
 import { prefetchLandingRoutes } from '@/lib/prefetchRoutes'
 import { useMode } from '@/contexts/ModeContext'
 import { MODE_UI_ENABLED } from '@/lib/mode'
+import { pushGtmEvent } from '@/lib/gtm'
 import './landing-page.css'
 
 // Original mark — see the note in components/SiteNav.tsx.
@@ -3557,6 +3558,9 @@ function FeedbackButton() {
       const data = await res.json()
 
       if (!data.success) { setError(data.error || 'Something went wrong'); setSubmitting(false); return }
+
+      // GTM: a verified, stored feedback submission is this page's lead form.
+      pushGtmEvent('generate_lead', { lead_type: 'feedback', rating })
 
       setSubmitted(true)
       setTimeout(handleClose, 2800)
