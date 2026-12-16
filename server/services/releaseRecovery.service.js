@@ -40,8 +40,12 @@ async function resumeStuckReleases({ model, sellerAmountField, releasedStatuses,
   for (const doc of stuck) {
     try {
       const held = Number(doc.routeHeldAmount || 0);
-      const commission = Number(doc.platformFee || 0) + Number(doc.clientFee || 0);
-      const toReverse = +Math.min(commission, Math.max(0, held - Number(doc[sellerAmountField] || 0))).toFixed(2);
+      // Everything above the payee's share — commission AND its GST — as the
+      // release services and escrowSettlement compute it. Capping at the
+      // pre-GST commission left the GST inside the payee's transfer.
+      const toReverse = held > 0
+        ? +Math.max(0, held - Number(doc[sellerAmountField] || 0)).toFixed(2)
+        : 0;
 
       if (toReverse > 0 && !doc.commissionReversedAt) {
         /* The crash may have landed after the reversal but before its flag was

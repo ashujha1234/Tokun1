@@ -204,13 +204,39 @@ export function browseServices(
 }
 
 /* The seller list is cached for the tab's lifetime.
-   GET /api/seller?limit=0 is the heaviest call this page makes: it has no
-   pagination and aggregates over the whole Prompt and Purchase collections to
+   GET /api/seller (walked page by page, below) is the heaviest call this page
+   makes: it aggregates over the whole Prompt and Purchase collections to
    compute per-seller upload and sales counts. The directory then filters the
    result client-side anyway — so refetching it on every debounced keystroke,
    tab switch and filter change (which is what happened) meant paying for a
    full-collection pass to narrow a list already in memory.
    `force` is there for a deliberate refresh; nothing needs it yet. */
+/* The server caps the public page size (limit=0 no longer means "all" unless
+   the caller is an admin), so the directory walks the pages. MAX_SELLER_PAGES
+   is a backstop against a runaway loop, not an expected bound. */
+const SELLER_PAGE_SIZE = 100;
+const MAX_SELLER_PAGES = 50;
+
+async function fetchAllSellerPages(
+  token?: string | null
+): Promise<DiscoverResult<{ sellers: BrowseSeller[] }>> {
+  const all: BrowseSeller[] = [];
+  for (let page = 1; page <= MAX_SELLER_PAGES; page++) {
+    const res = await get<{ sellers: BrowseSeller[]; pagination?: { totalPages?: number } }>(
+      `/api/seller?limit=${SELLER_PAGE_SIZE}&page=${page}`,
+      token
+    );
+    // A failed page fails the whole walk: a partial list would be cached as
+    // if it were the directory.
+    if (!res.ok) return { ok: false, data: undefined as unknown as { sellers: BrowseSeller[] }, message: res.message };
+    const batch = Array.isArray(res.data?.sellers) ? res.data.sellers : [];
+    all.push(...batch);
+    const totalPages = Number(res.data?.pagination?.totalPages || 1);
+    if (batch.length < SELLER_PAGE_SIZE || page >= totalPages) break;
+  }
+  return { ok: true, data: { sellers: all } };
+}
+
 let sellersCache: BrowseSeller[] | null = null;
 let sellersInflight: Promise<DiscoverResult<{ sellers: BrowseSeller[] }>> | null = null;
 
@@ -226,7 +252,7 @@ export function browseSellers(token?: string | null, opts: { force?: boolean } =
     if (sellersInflight) return sellersInflight;
   }
 
-  sellersInflight = get<{ sellers: BrowseSeller[] }>(`/api/seller?limit=0`, token).then((res) => {
+  sellersInflight = fetchAllSellerPages(token).then((res) => {
     sellersInflight = null;
     // Only a success is cached — caching a failure would pin an empty
     // directory for the rest of the session.

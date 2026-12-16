@@ -1,5 +1,6 @@
 const { BlobServiceClient } = require("@azure/storage-blob");
 const path = require("path");
+const crypto = require("crypto");
 
 const AZURE_STORAGE_CONNECTION_STRING =
   process.env.AZURE_STORAGE_CONNECTION_STRING;
@@ -46,7 +47,13 @@ async function uploadToAzure(fileBuffer, originalName, containerName) {
     .basename(originalName, ext)
     .replace(/\s+/g, "-");
 
-  const fileName = `${timestamp}-${nameWithoutExt}${ext}`;
+  /* The random part is what makes the URL unguessable. Every container here is
+     "blob"-readable, so the URL is the only thing between a stranger and the
+     file — and `${Date.now()}-${originalName}` was reconstructable from data
+     we publish (codeMeta.files[].filename, createdAt) for paid code in
+     `prompt-code`. Existing blobs keep their old names; nothing parses this
+     format back out, callers only store the returned URL. */
+  const fileName = `${timestamp}-${crypto.randomUUID()}-${nameWithoutExt}${ext}`;
 
   const blockBlobClient =
     containerClient.getBlockBlobClient(fileName);

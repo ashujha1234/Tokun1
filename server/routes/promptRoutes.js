@@ -2054,9 +2054,12 @@ router.get("/by-seller/:sellerId", async (req, res) => {
        was going out with every listing here too. */
     const prompts = await Prompt.find(applyPublicPromptFilter({ userId: sellerId }))
       .select(PUBLIC_PROMPT_PROJECTION)
+      /* No `email`: this route has no auth, and populating it handed every
+         seller's address to any anonymous caller. The seller-profile panels
+         get the address (where they are allowed to) from /api/sellers/:id. */
       .populate(
         "userId",
-        "name email avatarUrl location sellerStatus isVerified"
+        "name avatarUrl location sellerStatus isVerified"
       )
       .populate("categories", "name")
       .sort({ createdAt: -1 })

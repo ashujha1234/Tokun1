@@ -1778,128 +1778,6 @@ const { withFooter, socialAttachments } = require("../services/emailSocialIcons"
 
 
 
-/*// src/routes/orgMembers.js
-const express = require("express");
-const router = express.Router();
-
-const User = require("../models/User");
-const Organization = require("../models/organization");
-const { getISTDateString } = require("../utils/quota");
-const { requireAuth } = require("../utils/auth"); // your existing middleware
-
-function orgAssignableRemaining(org) {
-  const base = org.orgPoolCap + org.orgExtraTokensRemaining;
-  return Math.max(0, base - org.totalAssignedCap);
-}
-
-router.post("/org/members/add", requireAuth, async (req, res) => {
-  const todayIST = getISTDateString();
-
-  try {
-    if (req.user.userType !== "ORG" || req.user.role !== "Owner" || !req.user.orgId) {
-      return res.status(403).json({ success: false, error: "not_org_owner" });
-    }
-    if (!req.user.plan || req.user.plan !== "enterprise") {
-      return res.status(403).json({ success: false, error: "enterprise_plan_required" });
-    }
-
-    const { members } = req.body; // [{ name, email, role, tokens }]
-    if (!Array.isArray(members) || members.length === 0) {
-      return res.status(400).json({ success: false, error: "members_required" });
-    }
-
-    const org = await Organization.findById(req.user.orgId);
-    if (!org) return res.status(404).json({ success: false, error: "org_not_found" });
-
-    let assignable = orgAssignableRemaining(org);
-    const results = [];
-
-    for (const m of members) {
-      const { name, email, role, tokens } = m || {};
-      if (!email || !role || typeof tokens !== "number" || tokens < 0) {
-        results.push({ email, success: false, error: "invalid_member_data" });
-        continue;
-      }
-      if (tokens > assignable) {
-        results.push({ email, success: false, error: "insufficient_org_assignable_tokens" });
-        continue;
-      }
-
-      const normEmail = String(email).toLowerCase().trim();
-      let member = await User.findOne({ email: normEmail });
-
-      if (member) {
-        if (member.orgId && String(member.orgId) !== String(org._id)) {
-          results.push({ email, success: false, error: "user_belongs_to_another_org" });
-          continue;
-        }
-        if (member.userType === "TM" && String(member.orgId) === String(org._id)) {
-          results.push({ email, success: false, error: "user_already_in_org" });
-          continue;
-        }
-      }
-
-      if (!member) {
-        member = await User.create({
-          name: name || normEmail.split("@")[0],
-          email: normEmail,
-          isVerified: false,
-
-          userType: "TM",
-          role,
-          orgId: org._id,
-
-          plan: null,
-          billingCycle: null,
-          currentPeriodEnd: null,
-
-          orgAssignedCap: tokens,
-          orgTokensRemaining: tokens,
-          tokensLastResetDateIST: todayIST,
-        });
-      } else {
-        member.userType = "TM";
-        member.role = role;
-        member.orgId = org._id;
-        member.plan = null;
-        member.billingCycle = null;
-        member.currentPeriodEnd = null;
-        member.orgAssignedCap = tokens;
-        member.orgTokensRemaining = tokens;
-        member.tokensLastResetDateIST = todayIST;
-        await member.save();
-      }
-
-      org.members.push({
-        userId: member._id,
-        role: role === "Admin" ? "ADMIN" : "MEMBER",
-        assignedCap: tokens,
-        usedThisPeriod: 0,
-        sectionUsage: {},
-      });
-
-      org.totalAssignedCap += tokens;
-      assignable -= tokens;
-
-      results.push({ email, success: true, created: !member.isVerified, tokens });
-    }
-
-    await org.save();
-
-    return res.json({
-      success: true,
-      orgId: org._id,
-      results,
-      orgAssignableRemaining: assignable,
-    });
-  } catch (err) {
-    console.error("org/members/add", err);
-    return res.status(500).json({ success: false, error: "server_error" });
-  }
-});
-
-module.exports = router;
-*/
 // routes/orgMembersAdd.js
 const express = require("express");
 const router = express.Router();
@@ -2959,9 +2837,11 @@ router.delete("/:memberId", requireAuth, async (req, res) => {
 
     const orgMember = org.members[memberIndex];
 
-    // 🔹 Release unspent tokens
+    // 🔹 Release unspent tokens. Only the ASSIGNMENT is released (totalAssignedCap);
+    // orgPoolUsed counts tokens actually consumed (service/spend.js) and must
+    // never go down here — decrementing it by the member's unspent balance let
+    // repeated add/delete cycles mint unlimited org tokens.
     const unspent = member.orgTokensRemaining || 0;
-    org.orgPoolUsed = Math.max(0, org.orgPoolUsed - unspent);
     org.totalAssignedCap = Math.max(0, org.totalAssignedCap - orgMember.assignedCap);
 
     // 🔹 Remove from active members

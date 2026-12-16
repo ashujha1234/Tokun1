@@ -13,7 +13,6 @@ const Organization = require("../models/organization");
 const { requireAuth } = require("../utils/auth");
 const {
   signUserToken,
-  shouldRenew,
   USER_TOKEN_TTL,
   issueRefreshToken,
   rotateRefreshToken,
@@ -94,7 +93,41 @@ const otpVerifyLimiter = rateLimit({
 });
 
 function gen4DigitOtp() {
-  return String(Math.floor(1000 + Math.random() * 9000)); // 1000..9999
+  // crypto, not Math.random: the latter's output is predictable from earlier draws.
+  return String(crypto.randomInt(1000, 10000)); // 1000..9999
+}
+
+/* Spend one guess, atomically, BEFORE the code is compared.
+
+   The old read-modify-save let parallel wrong guesses all read the same stale
+   otpAttempts and lockedUntil, so a burst of a few thousand concurrent requests
+   never tripped the 5-attempt lock and could cover all 9,000 codes. Here the
+   increment is conditional on the count still being under the limit and no
+   lock being in force, so at most OTP_MAX_ATTEMPTS guesses are ever evaluated
+   per code no matter how many arrive at once. Null means "no guess left". */
+const OTP_MAX_ATTEMPTS = 5;
+async function claimOtpAttempt(user) {
+  const now = new Date();
+  return User.findOneAndUpdate(
+    {
+      _id: user._id,
+      otpHash: user.otpHash,
+      otpAttempts: { $lt: OTP_MAX_ATTEMPTS },
+      $or: [{ lockedUntil: null }, { lockedUntil: { $lte: now } }],
+    },
+    { $inc: { otpAttempts: 1 } },
+    { new: true, projection: { otpAttempts: 1 } }
+  );
+}
+
+/* After a wrong guess: lock once the claimed attempt was the last one. */
+async function recordWrongOtp(user, claimed) {
+  if ((claimed?.otpAttempts || 0) >= OTP_MAX_ATTEMPTS) {
+    await User.updateOne(
+      { _id: user._id },
+      { $set: { lockedUntil: new Date(Date.now() + 10 * 60 * 1000) } }
+    );
+  }
 }
 function hashOTP(otp) {
   return crypto.createHash("sha256").update(otp).digest("hex");
@@ -480,11 +513,12 @@ router.post("/signup/verify", async (req, res) => {
     if (user.otpExpiresAt < new Date()) {
       return res.status(400).json({ success: false, error: "otp_expired" });
     }
+    const claimed = await claimOtpAttempt(user);
+    if (!claimed) {
+      return res.status(429).json({ success: false, error: "temporarily_locked" });
+    }
     if (hashOTP(String(otp)) !== user.otpHash) {
-      const attempts = (user.otpAttempts || 0) + 1;
-      user.otpAttempts = attempts;
-      if (attempts >= 5) user.lockedUntil = new Date(Date.now() + 10 * 60 * 1000);
-      await user.save();
+      await recordWrongOtp(user, claimed);
       return res.status(400).json({ success: false, error: "invalid_otp" });
     }
 
@@ -557,11 +591,12 @@ router.post("/signup/verify", otpVerifyLimiter, async (req, res) => {
       return res.status(400).json({ success: false, error: "otp_expired" });
     }
 
+    const claimed = await claimOtpAttempt(user);
+    if (!claimed) {
+      return res.status(429).json({ success: false, error: "temporarily_locked" });
+    }
     if (hashOTP(String(otp)) !== user.otpHash) {
-      const attempts = (user.otpAttempts || 0) + 1;
-      user.otpAttempts = attempts;
-      if (attempts >= 5) user.lockedUntil = new Date(Date.now() + 10 * 60 * 1000);
-      await user.save();
+      await recordWrongOtp(user, claimed);
       return res.status(400).json({ success: false, error: "invalid_otp" });
     }
 
@@ -793,11 +828,12 @@ router.post("/login/verify", otpVerifyLimiter, async (req, res) => {
     if (user.otpExpiresAt < new Date()) {
       return res.status(400).json({ success: false, error: "otp_expired" });
     }
+    const claimed = await claimOtpAttempt(user);
+    if (!claimed) {
+      return res.status(429).json({ success: false, error: "temporarily_locked" });
+    }
     if (hashOTP(String(otp)) !== user.otpHash) {
-      const attempts = (user.otpAttempts || 0) + 1;
-      user.otpAttempts = attempts;
-      if (attempts >= 5) user.lockedUntil = new Date(Date.now() + 10 * 60 * 1000);
-      await user.save();
+      await recordWrongOtp(user, claimed);
       return res.status(400).json({ success: false, error: "invalid_otp" });
     }
 
@@ -1057,45 +1093,25 @@ router.get(
 
 /* ================= SESSION ================= */
 /**
- * GET /api/auth/session — is this session still valid, and does it need a fresh
- * token?
+ * GET /api/auth/session — is this access token still valid?
  *
- * This is what makes the long session a SLIDING one. The client calls it on
- * boot, on window focus and on a slow interval; whenever the current token is
- * past half its life it gets replaced. So somebody using Tokun regularly is
- * never logged out, while a session nobody touches for USER_TOKEN_TTL really
- * does expire.
+ * Validity only. This used to also hand back a fresh token whenever the current
+ * one was past half its life — which meant any access token, including a stolen
+ * one, could be kept alive forever by calling here every half hour, with no
+ * refresh token involved and nothing that logout revokes. Renewal belongs to
+ * POST /api/auth/refresh, where the refresh token is checked against the
+ * database and rotated. `renewed: false` stays in the response so any old
+ * client reading it keeps working.
  *
  * requireAuth already rejects an expired or tampered token with 401, so reaching
- * the handler at all means the session is good — the client uses that 401 as its
- * signal to log out cleanly instead of sitting there looking signed in while
- * every other request fails.
+ * the handler at all means the session is good.
  */
 router.get("/session", requireAuth, (req, res) => {
-  // Admins are deliberately left alone: their tokens are short-lived on purpose
-  // and silently extending them would defeat that.
-  if (req.isAdmin) {
-    return res.json({ success: true, valid: true, renewed: false, isAdmin: true });
-  }
-
-  let token = null;
-  try {
-    // Decoded again rather than threaded through requireAuth, so this stays a
-    // self-contained read of iat/exp.
-    const raw = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-    const payload = jwt.decode(raw);
-    if (shouldRenew(payload)) token = signUserToken(req.user);
-  } catch {
-    // Decode problems aren't fatal here — the session is already proven valid by
-    // requireAuth; we just don't rotate this time.
-  }
-
   return res.json({
     success: true,
     valid: true,
-    renewed: Boolean(token),
-    ...(token ? { token } : {}),
-    expiresIn: USER_TOKEN_TTL,
+    renewed: false,
+    ...(req.isAdmin ? { isAdmin: true } : {}),
   });
 });
 

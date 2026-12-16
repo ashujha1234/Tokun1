@@ -14,6 +14,12 @@ const { reverseTransfer } = require("../utils/routePayouts");
 const { alertEscrowTransferMissing } = require("./adminAlertEmail.service");
 const { logActivity, SYSTEM_ACTOR } = require("../utils/activityLogger");
 
+/* Statuses a deal may be released from. HELD_BY_TOKUN alone was the whole
+   claim filter, so a deal that went DISPUTED between the cron's query and its
+   claim (or an admin release on a disputed deal) paid the freelancer with the
+   dispute still open. Disputes are decided by escrowSettlement, never here. */
+const RELEASABLE_STATUSES = ["FUNDED", "IN_PROGRESS", "WORK_SUBMITTED", "REVISION_REQUESTED"];
+
 class EscrowAlreadyReleasedError extends Error {
   constructor() {
     super("escrow_already_released_or_not_eligible");
@@ -53,8 +59,15 @@ async function releaseEscrowToFreelancer(dealId, releasedBy, actor = null) {
 
   // new:false so the status before the claim is known — a failed release
   // puts the deal back exactly there (see the catch below).
+  // The auto path only ever releases what the cron selected (WORK_SUBMITTED
+  // past its window) — re-checked here so a status change after the cron's
+  // query is honoured. Manual paths take any releasable, undisputed state.
   const deal = await HireDeal.findOneAndUpdate(
-    { _id: dealId, fundsStatus: "HELD_BY_TOKUN" },
+    {
+      _id: dealId,
+      fundsStatus: "HELD_BY_TOKUN",
+      status: isAuto ? "WORK_SUBMITTED" : { $in: RELEASABLE_STATUSES },
+    },
     { $set: claimUpdate },
     { new: false }
   );
@@ -64,6 +77,11 @@ async function releaseEscrowToFreelancer(dealId, releasedBy, actor = null) {
   }
   const priorStatus = deal.status;
   Object.assign(deal, claimUpdate);
+
+  // Set once Razorpay has let the hold go. From then on the money has moved,
+  // so the catch below must not put the deal back to HELD — a retry would
+  // release (and reverse) a transfer that is already settled.
+  let transferReleased = false;
 
   try {
     // The money is held by Razorpay as an on_hold transfer, so "release" means
@@ -101,10 +119,16 @@ async function releaseEscrowToFreelancer(dealId, releasedBy, actor = null) {
 
        Deals funded before that change hold freelancerAmount already, so
        routeHeldAmount is 0 on them and nothing is reversed — their
-       commission never entered the transfer in the first place. */
+       commission never entered the transfer in the first place.
+
+       Everything above freelancerAmount comes back, not just the two fees:
+       the fees are net of GST, so capping at platformFee + clientFee left the
+       GST inside the released transfer while the ledger below books it as
+       Tokun's. Same figure escrowSettlement reverses. */
     const held = Number(deal.routeHeldAmount || 0);
-    const commission = Number(deal.platformFee || 0) + Number(deal.clientFee || 0);
-    const toReverse = +Math.min(commission, Math.max(0, held - Number(deal.freelancerAmount || 0))).toFixed(2);
+    const toReverse = held > 0
+      ? +Math.max(0, held - Number(deal.freelancerAmount || 0)).toFixed(2)
+      : 0;
 
     /* Reverse once only. If releaseTransfer below fails, the catch puts the
        deal back to HELD_BY_TOKUN and the cron retries — and without this
@@ -116,6 +140,7 @@ async function releaseEscrowToFreelancer(dealId, releasedBy, actor = null) {
     }
 
     await releaseTransfer(deal.routeTransferId);
+    transferReleased = true;
     await HireDeal.updateOne(
       { _id: deal._id },
       { $set: { routeTransferStatus: "released", transferReleasedAt: now, routeTransferError: "" } }
@@ -165,7 +190,7 @@ async function releaseEscrowToFreelancer(dealId, releasedBy, actor = null) {
       actor: actor || SYSTEM_ACTOR,
       target: { id: deal._id, type: "HireDeal", name: deal.title },
       amount: Number(deal.freelancerAmount || 0),
-      before: { fundsStatus: "HELD_BY_TOKUN", status: "WORK_SUBMITTED" },
+      before: { fundsStatus: "HELD_BY_TOKUN", status: priorStatus },
       after: { fundsStatus: deal.fundsStatus, status: deal.status },
       meta: {
         releasedBy,
@@ -182,6 +207,21 @@ async function releaseEscrowToFreelancer(dealId, releasedBy, actor = null) {
 
     return { deal, wallet: null };
   } catch (err) {
+    if (transferReleased) {
+      // The money has already gone to the freelancer — only bookkeeping after
+      // it failed. Reverting would mark a paid deal as still held and let the
+      // cron release it again; log loudly and keep the release.
+      console.error(
+        `escrowRelease: post-release step failed for hire deal ${deal._id} (release stands):`,
+        err
+      );
+      await HireDeal.updateOne(
+        { _id: deal._id },
+        { $set: { routeTransferError: String(err?.message || "post_release_failed").slice(0, 500) } }
+      ).catch(() => {});
+      return { deal, wallet: null };
+    }
+
     // The release itself failed after we already claimed the deal — revert the
     // claim so it's retryable instead of leaving the deal stuck "released" with
     // no money ever having moved.

@@ -379,6 +379,20 @@ router.post("/checkout", requireAuth, blockIfSuspended, blockOrgTeamMemberPurcha
        one — each is that seller's own credit, spent on their own line. */
     const reservedCredits = [];
     let tokunCutPaise = 0;
+    /* The exact lines this order charges for, persisted against the order id
+       below. /verify grants these and only these — see checkoutSnapshots on
+       the Cart model. */
+    const snapshotLines = [];
+    const snapshotLine = (p, split) => ({
+      prompt: p._id,
+      buyerPays: Number(split.buyerPays || 0),
+      listPrice: Number(split.listPrice || 0),
+      platformFee: Number(split.platformFee || 0),
+      platformFeeGst: Number(split.platformFeeGst || 0),
+      sellerFee: Number(split.sellerFee || 0),
+      sellerNet: Number(split.sellerNet || 0),
+      platformCut: Number(split.platformCut || 0),
+    });
 
     for (let item of payableItems) {
       const p = item.prompt;
@@ -403,6 +417,7 @@ router.post("/checkout", requireAuth, blockIfSuspended, blockOrgTeamMemberPurcha
       // skip free prompts → they don't require payment
       if (p.free) {
         purchasablePrompts.push(p);
+        snapshotLines.push(snapshotLine(p, splitPromptSale(p)));
         continue;
       }
 
@@ -469,6 +484,7 @@ router.post("/checkout", requireAuth, blockIfSuspended, blockOrgTeamMemberPurcha
       }
 
       purchasablePrompts.push(p);
+      snapshotLines.push(snapshotLine(p, split));
     }
 
     /* The buyer's Refer & Earn welcome discount, applied once across the whole
@@ -588,6 +604,26 @@ router.post("/checkout", requireAuth, blockIfSuspended, blockOrgTeamMemberPurcha
         throw orderErr;
       }
 
+      /* Bind the lines to the order. If this can't be written, /verify would
+         have nothing to grant against, so the checkout is refused here rather
+         than letting the buyer pay for an order that can never be delivered. */
+      try {
+        await Cart.updateOne(
+          { _id: cart._id },
+          {
+            $push: {
+              checkoutSnapshots: {
+                $each: [{ orderId: String(order.id), items: snapshotLines, createdAt: new Date() }],
+                $slice: -5,
+              },
+            },
+          }
+        );
+      } catch (snapErr) {
+        await releaseHolds();
+        throw snapErr;
+      }
+
       // Bind each held credit to the order that now exists — /verify matches
       // on it exactly. See the note on reservedForOrderId.
       for (const { credit } of reservedCredits) {
@@ -624,9 +660,21 @@ router.post("/verify", requireAuth, blockIfSuspended, async (req, res) => {
     const { razorpayOrderId, razorpayPaymentId, razorpaySignature } =
       readPaymentFields(req.body);
 
-    let cart = await Cart.findOne({ user: req.user._id }).populate("items.prompt");
-    if (!cart || cart.items.length === 0) {
-      return res.status(400).json({ success: false, error: "cart_empty" });
+    /* What this order was for is the snapshot checkout wrote against it — NOT
+       the live cart. The cart is only read to find that snapshot: verifying
+       against its current contents let a buyer pay for listing A, swap in a
+       same-priced listing B, and be granted B. */
+    const cart = await Cart.findOne({ user: req.user._id })
+      .select({ checkoutSnapshots: 1 })
+      .lean();
+    const snapshot = (cart?.checkoutSnapshots || []).find(
+      (s) => s.orderId && s.orderId === String(razorpayOrderId || "")
+    );
+    if (!snapshot || !Array.isArray(snapshot.items) || snapshot.items.length === 0) {
+      console.warn(
+        `cart verify rejected (checkout_snapshot_missing) buyer=${req.user._id} order=${razorpayOrderId}`
+      );
+      return res.status(400).json({ success: false, error: "checkout_snapshot_missing" });
     }
 
     /* The signature used to be the entire check, and this endpoint is the worse
@@ -659,6 +707,29 @@ router.post("/verify", requireAuth, blockIfSuspended, async (req, res) => {
       throw rejected;
     }
 
+    /* Load exactly the snapshot's prompts — full documents, because this is
+       where the buyer's purchase snapshot is written. A line whose prompt no
+       longer exists at all can't be delivered, and the order is refused as a
+       whole rather than granted minus a line the buyer paid for. */
+    const snapshotIds = [...new Set(snapshot.items.map((l) => String(l.prompt)))];
+    const promptDocs = await Prompt.find({ _id: { $in: snapshotIds } });
+    const promptById = new Map(promptDocs.map((d) => [String(d._id), d]));
+    if (promptById.size !== snapshotIds.length) {
+      console.error(
+        `cart verify: snapshot prompt(s) missing — buyer=${req.user._id} order=${razorpayOrderId} payment=${razorpayPaymentId}`
+      );
+      return res.status(409).json({
+        success: false,
+        error: "checkout_snapshot_mismatch",
+        message:
+          "Your payment went through but a product in it no longer exists. Please contact support with your payment ID.",
+        razorpayPaymentId,
+      });
+    }
+    // One entry per snapshot line: the live document (written to below) and the
+    // split checkout priced it at (what Razorpay was actually told to charge).
+    const lines = snapshot.items.map((l) => ({ p: promptById.get(String(l.prompt)), snap: l }));
+
     /* The buyer's welcome discount, if this checkout spent one. Read once here
        rather than per line: it was applied to the ORDER as a whole, and the
        loop below shares it out across the lines. */
@@ -669,12 +740,12 @@ router.post("/verify", requireAuth, blockIfSuspended, async (req, res) => {
       reservedForOrderId: String(razorpayOrderId || ""),
     }).lean();
 
-    /* The denominator for that share-out — what the cart came to before the
-       discount, computed the same way checkout computed it. */
-    const cartTotalBeforeDiscount = cart.items.reduce((sum, item) => {
-      const s = splitPromptSale(item.prompt);
-      return sum + Number(s.buyerPays || 0);
-    }, 0);
+    /* The denominator for that share-out — what the order came to before the
+       discount, as checkout priced it (the snapshot, not today's prices). */
+    const cartTotalBeforeDiscount = lines.reduce(
+      (sum, { snap }) => sum + Number(snap.buyerPays || 0),
+      0
+    );
 
     /* Taken from the ORDER — resolvePaidOrder already fetched it above, so this
        is the same figure with no second call.
@@ -733,10 +804,10 @@ router.post("/verify", requireAuth, blockIfSuspended, async (req, res) => {
     // Each seller's linked account, resolved BEFORE the transaction opens so no
     // avoidable reads run inside it.
     const linkedAccountBySeller = new Map();
-    for (const item of cart.items) {
-      const sellerId = String(item.prompt?.userId || "");
+    for (const { p } of lines) {
+      const sellerId = String(p?.userId || "");
       if (sellerId && !linkedAccountBySeller.has(sellerId)) {
-        linkedAccountBySeller.set(sellerId, await getSellerLinkedAccountId(item.prompt.userId));
+        linkedAccountBySeller.set(sellerId, await getSellerLinkedAccountId(p.userId));
       }
     }
 
@@ -782,9 +853,9 @@ router.post("/verify", requireAuth, blockIfSuspended, async (req, res) => {
            Hoisted here rather than outside withTransaction so they stay on the
            same session and therefore the same snapshot the loop reads; moving
            them out would have changed the isolation, not just the count. */
-        const promptIds = cart.items.map((i) => i.prompt._id);
+        const promptIds = lines.map(({ p }) => p._id);
         const sellerIds = [
-          ...new Set(cart.items.map((i) => String(i.prompt.userId)).filter(Boolean)),
+          ...new Set(lines.map(({ p }) => String(p.userId)).filter(Boolean)),
         ];
 
         const ownedRows = await Purchase.find({
@@ -821,8 +892,7 @@ router.post("/verify", requireAuth, blockIfSuspended, async (req, res) => {
            left as it was rather than quietly changed here. */
         const rebateBySeller = new Map(rebateRows.map((r) => [String(r.userId), r]));
 
-        for (let item of cart.items) {
-          const p = item.prompt;
+        for (const { p, snap } of lines) {
 
           // skip free prompts (still save record)
           if (p.free || (!p.free && !p.exclusive) || (p.exclusive && !p.sold)) {
@@ -831,7 +901,10 @@ router.post("/verify", requireAuth, blockIfSuspended, async (req, res) => {
             // duplicated line within this same cart — see `owned` above.
             if (owned.has(String(p._id))) continue;
 
-            const split = splitPromptSale(p);
+            // Priced as checkout priced it — the Route transfers on this order
+            // were built from these figures, not from whatever the listing
+            // says now.
+            const split = snap;
 
             /* Refer & Earn: was this seller's line built commission-free?
                Matched on the order this checkout created, so a stale hold from
@@ -1019,7 +1092,18 @@ router.post("/verify", requireAuth, blockIfSuspended, async (req, res) => {
         }
 
         await req.user.save({ session });
-        await Cart.deleteOne({ user: req.user._id }, { session }); // clear cart
+        // Take out only what this order bought (and its snapshot). Anything
+        // added to the cart after checkout stays there, unpaid and ungranted.
+        await Cart.updateOne(
+          { user: req.user._id },
+          {
+            $pull: {
+              items: { prompt: { $in: promptIds } },
+              checkoutSnapshots: { orderId: String(razorpayOrderId || "") },
+            },
+          },
+          { session }
+        );
       });
     } catch (txErr) {
       /* Nothing was written either way — the difference is whose fault it is

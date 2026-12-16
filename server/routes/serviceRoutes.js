@@ -1779,6 +1779,22 @@ function toPublicDeliverable(d, index) {
   };
 }
 
+/* An order as it leaves the server: every deliverable — current and in the
+   submission history — goes through toPublicDeliverable, so no list or action
+   response hands out a blobName or raw blob URL that would let the buyer
+   fetch the un-watermarked file before escrow is released. Same shape
+   GET /orders/:orderId already returns. */
+function toPublicOrder(order) {
+  if (!order) return order;
+  const o = typeof order.toObject === "function" ? order.toObject() : { ...order };
+  o.deliverables = (o.deliverables || []).map(toPublicDeliverable);
+  o.submissions = (o.submissions || []).map((s) => ({
+    ...s,
+    deliverables: (s.deliverables || []).map(toPublicDeliverable),
+  }));
+  return o;
+}
+
 /* ================= DOWNLOAD ONE DELIVERABLE (buyer or seller) =================
    The gate that makes escrow mean something. /uploads used to be public static
    with guessable filenames, so a work file was downloadable by anyone who
@@ -1913,7 +1929,7 @@ router.post("/orders/:orderId/start-work", requireAuth, async (req, res) => {
       console.error("Service work-started notification failed:", notifyErr);
     }
 
-    return res.json({ success: true, message: "Work started", order });
+    return res.json({ success: true, message: "Work started", order: toPublicOrder(order) });
   } catch (err) {
     console.error("start service work error:", err);
     return res.status(500).json({ success: false, error: "server_error" });
@@ -1995,7 +2011,9 @@ router.post("/orders/:orderId/submit-work", requireAuth, async (req, res) => {
 
       if (!d?.url) continue;
       // Only a file this order's own upload route produced — see hire.routes.js.
-      if (!String(d.blobName || "").startsWith(`${order._id}/`)) {
+      // `..` is rejected too: the prefix check alone passes "<orderId>/../<other>".
+      const blobName = String(d.blobName || "");
+      if (!blobName.startsWith(`${order._id}/`) || blobName.includes("..") || blobName.includes("\\")) {
         return res.status(400).json({ success: false, error: "invalid_deliverable" });
       }
       normalizedDeliverables.push({
@@ -2125,7 +2143,7 @@ router.post("/orders/:orderId/submit-work", requireAuth, async (req, res) => {
       }
     }
 
-    return res.json({ success: true, message: "Work submitted successfully", order });
+    return res.json({ success: true, message: "Work submitted successfully", order: toPublicOrder(order) });
   } catch (err) {
     console.error("submit service work error:", err);
     return res.status(500).json({ success: false, error: "server_error" });
@@ -2221,7 +2239,7 @@ router.post("/orders/:orderId/approve-work", requireAuth, async (req, res) => {
     return res.json({
       success: true,
       message: `₹${payoutAmount} credited to creator's Tokun Wallet`,
-      order,
+      order: toPublicOrder(order),
       // null once the money goes out over Route instead of the internal
       // ledger — there is no Tokun-side balance to report, Razorpay settles it
       // to the seller's own bank. Only legacy orders still return a wallet.
@@ -2323,7 +2341,7 @@ router.post("/orders/:orderId/request-revision", requireAuth, async (req, res) =
       message: updatedRevisionState.unlimited
         ? "Revision requested"
         : `Revision requested — ${updatedRevisionState.remaining} of ${updatedRevisionState.allowed} left`,
-      order,
+      order: toPublicOrder(order),
       revisionState: updatedRevisionState,
     });
   } catch (err) {
@@ -2339,7 +2357,7 @@ router.get("/orders/my", requireAuth, async (req, res) => {
       .populate("sellerId", "name email profileImage image avatarUrl")
       .sort({ createdAt: -1 });
 
-    return res.json({ success: true, orders });
+    return res.json({ success: true, orders: orders.map(toPublicOrder) });
   } catch (err) {
     console.error("get my service orders error:", err);
     return res.status(500).json({ success: false, error: "server_error" });
@@ -2353,7 +2371,7 @@ router.get("/orders/received", requireAuth, async (req, res) => {
       .populate("buyerId", "name email profileImage image avatarUrl")
       .sort({ createdAt: -1 });
 
-    return res.json({ success: true, orders });
+    return res.json({ success: true, orders: orders.map(toPublicOrder) });
   } catch (err) {
     console.error("get received service orders error:", err);
     return res.status(500).json({ success: false, error: "server_error" });

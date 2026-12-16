@@ -679,6 +679,7 @@ const {
   renewUserPlanFromDue,
   startOrgEnterprise,
   renewOrgFromDue,
+  renewalPeriodStart,
 } = require("../service/billing");
 
 const { generateInvoicePDF } = require("../services/invoice.service");
@@ -851,7 +852,8 @@ router.post("/verifypayment", async (req, res) => {
         periodStart = start;
         periodEnd = user.currentPeriodEnd;
       } else {
-        periodStart = user.currentPeriodEnd;
+        // Same anchor renewUserPlanFromDue extends from — now, if lapsed.
+        periodStart = renewalPeriodStart(user.currentPeriodEnd);
         /* Renew on the cycle that was PAID FOR, not the one on the account.
            renewUserPlanFromDue() extends by one `user.billingCycle`, and
            nothing here had updated that from the payment — so a monthly
@@ -1040,7 +1042,7 @@ router.post("/verifypayment", async (req, res) => {
         periodStart = start;
         periodEnd = org.currentPeriodEnd;
       } else {
-        periodStart = org.currentPeriodEnd;
+        periodStart = renewalPeriodStart(org.currentPeriodEnd);
         // Same as the USER branch: extend by the cycle that was paid for.
         if (payment.billingCycle && payment.billingCycle !== org.billingCycle) {
           org.billingCycle = payment.billingCycle;

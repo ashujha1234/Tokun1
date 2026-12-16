@@ -43,6 +43,17 @@ function addCycles(date, cycle) {
     : dayjs(date).utc().add(1, "month").toDate();
 }
 
+/* Where a renewal's new period starts: the previous due date while it is still
+   ahead, otherwise now. Extending from a due date that has already passed handed
+   a lapsed (suspended, still plan "pro") subscriber a period that was partly or
+   wholly in the past — they paid and got little or nothing. Early renewals still
+   stack on the existing due date, so no paid time is lost. Exported so the
+   SubscriptionPeriod row records the same start the account was given. */
+function renewalPeriodStart(currentPeriodEnd, now = new Date()) {
+  const due = currentPeriodEnd ? new Date(currentPeriodEnd) : null;
+  return due && due.getTime() > now.getTime() ? due : now;
+}
+
 /** First purchase for IND — sets anchor and due date from now. */
 async function startUserPlan(user, planKey, cycle) {
   const plan = PLANS[planKey];
@@ -68,14 +79,15 @@ async function startUserPlan(user, planKey, cycle) {
   return user;
 }
 
-/** Renew IND plan — extend from previous due date (NOT now). */
+/** Renew IND plan — extend from previous due date, or from now if it has lapsed. */
 async function renewUserPlanFromDue(user) {
   if (!user.plan) throw new Error("no_user_plan");
   if (!user.billingCycle) throw new Error("no_user_cycle");
   if (!user.currentPeriodEnd) throw new Error("no_user_due");
 
-  // Extend due date forward by exactly one cycle from the previous due
-  user.currentPeriodEnd = addCycles(user.currentPeriodEnd, user.billingCycle);
+  // Extend by exactly one cycle from the previous due — or from now when that
+  // due date is already behind us (see renewalPeriodStart).
+  user.currentPeriodEnd = addCycles(renewalPeriodStart(user.currentPeriodEnd), user.billingCycle);
   user.subscriptionStatus = "active";
 
   // reset usage for the new period
@@ -119,13 +131,13 @@ async function startOrgEnterprise(org, cycle) {
   return org;
 }
 
-/** Renew ORG enterprise — extend from previous due date (NOT now). */
+/** Renew ORG enterprise — extend from previous due date, or from now if it has lapsed. */
 async function renewOrgFromDue(org) {
   if (org.plan !== "enterprise") throw new Error("org_not_enterprise");
   if (!org.billingCycle) throw new Error("no_org_cycle");
   if (!org.currentPeriodEnd) throw new Error("no_org_due");
 
-  org.currentPeriodEnd = addCycles(org.currentPeriodEnd, org.billingCycle);
+  org.currentPeriodEnd = addCycles(renewalPeriodStart(org.currentPeriodEnd), org.billingCycle);
   org.subscriptionStatus = "active";
 
   // reset org pool usage; keep caps same (or recalc from plan)
@@ -229,6 +241,7 @@ module.exports = {
   startOrgEnterprise,
   renewOrgFromDue,
   addCycles,
+  renewalPeriodStart,
   applyUserPlan,
   reconcileUserEntitlement,
 };

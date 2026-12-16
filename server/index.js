@@ -900,22 +900,38 @@ const llmLimiter = rateLimit({
 /* ===============================
    SMARTGEN OPTIMIZE API
 ================================ */
-/* Note for whoever reads this next: this endpoint has no requireAuth, so the
-   limiter keys it by IP. That is not an oversight in the limiter — the frontend
-   genuinely calls it without a token (llmService.optimizeWithOpenAI), so adding
-   auth here would break prompt optimisation for everyone. Whether it SHOULD be
-   public is a separate question worth asking; until it is answered, the IP
-   bucket is what stands between this and an unbounded OpenAI bill. */
-app.post("/api/optimize", llmLimiter, async (req, res) => {
-  const {
-    text,
-    model = "gpt-4o-mini",
-    temperature = 0.2,
-    mode = "optimize",
-  } = req.body;
+/* Signed-in and metered, like /api/smartgen/stream.
 
-  if (!text || !text.trim()) {
+   This used to be public, with billing left to a separate POST
+   /api/promptoptimizer the client made afterwards. Anyone could call this and
+   simply never make the second call — or skip signing in altogether and pick
+   any OpenAI model for a 100 KB input. The charge now happens here, from the
+   model's own usage figure, and /api/promptoptimizer only records the run.
+
+   The model is chosen from a short allowlist rather than trusted: the client
+   sends whatever the LLM selector holds, which is not ours to bill for. */
+const OPTIMIZE_MODELS = new Set(["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"]);
+const OPTIMIZE_MAX_CHARS = 20000;
+
+app.post("/api/optimize", requireAuth, llmLimiter, async (req, res) => {
+  const { text, mode: rawMode } = req.body || {};
+  const mode = rawMode === "detailed" ? "detailed" : "optimize";
+  const model = OPTIMIZE_MODELS.has(String(req.body?.model || "").trim())
+    ? String(req.body.model).trim()
+    : "gpt-4o-mini";
+  const rawTemperature = Number(req.body?.temperature);
+  const temperature = Number.isFinite(rawTemperature)
+    ? Math.min(1, Math.max(0, rawTemperature))
+    : 0.2;
+
+  if (typeof text !== "string" || !text.trim()) {
     return res.status(400).json({ error: "Missing 'text' field" });
+  }
+  if (text.length > OPTIMIZE_MAX_CHARS) {
+    return res.status(413).json({
+      error: "text_too_long",
+      message: `Please keep the text under ${OPTIMIZE_MAX_CHARS.toLocaleString()} characters.`,
+    });
   }
 
   if (!process.env.OPENAI_API_KEY) {
@@ -923,6 +939,47 @@ app.post("/api/optimize", llmLimiter, async (req, res) => {
       error: "Server misconfigured: missing OPENAI_API_KEY",
     });
   }
+
+  const userId = req.user._id;
+  try {
+    await assertCanSpend(userId);
+  } catch (quotaErr) {
+    const known = SPEND_ERRORS[quotaErr?.message];
+    if (known) {
+      return res.status(known.status).json({
+        success: false,
+        error: quotaErr.message,
+        message: known.message,
+      });
+    }
+    console.error("[optimize] quota pre-check failed:", quotaErr?.message || quotaErr);
+    return res.status(500).json({ success: false, error: "quota_check_failed" });
+  }
+
+  // Summed across the first call and the retry, so a retried run bills both.
+  let usageTokens = 0;
+
+  /* Charged only once a result is about to be returned — a failed call costs
+     the user nothing. When OpenAI omits `usage`, the text in and out is counted
+     instead, so a run is never free. A failed deduction is logged rather than
+     failing the response, the same trade /api/smartgen/stream makes: the model
+     has already been paid for, and the pre-check above caught the common case. */
+  const billOptimize = async (result) => {
+    let billed = usageTokens;
+    if (!Number.isFinite(billed) || billed <= 0) {
+      billed =
+        tokenizer.countTokens(text, model).tokens +
+        tokenizer.countTokens(String(result?.optimizedText || ""), model).tokens;
+    }
+    try {
+      if (billed > 0) {
+        await spendTokensForUser(userId, billed, mode === "detailed" ? "smartgen" : "prompt-optimizer");
+      }
+    } catch (spendErr) {
+      console.error(`[optimize] metering failed for user ${userId} (${billed} tokens):`, spendErr?.message || spendErr);
+    }
+    if (result && typeof result === "object") result.billedTokens = billed;
+  };
 
 
   let systemPrompt;
@@ -1026,6 +1083,7 @@ Return STRICT JSON ONLY with this exact format:
     );
 
     const data = await response.json();
+    usageTokens += Number(data?.usage?.total_tokens) || 0;
 
     if (!response.ok) {
       console.error("❌ OpenAI API Error:", data);
@@ -1083,6 +1141,7 @@ question stays a question).`,
             900
           );
           const retryData = await retry.json();
+          usageTokens += Number(retryData?.usage?.total_tokens) || 0;
           const retryContent = retryData?.choices?.[0]?.message?.content?.trim?.() || "";
           const retryParsed = retryContent ? JSON.parse(retryContent) : null;
 
@@ -1255,6 +1314,7 @@ Return JSON ONLY:
         );
 
         const retryData = await retryResponse.json();
+        usageTokens += Number(retryData?.usage?.total_tokens) || 0;
         const retryContent =
           retryData?.choices?.[0]?.message?.content?.trim?.() || "";
 
@@ -1274,11 +1334,13 @@ Return JSON ONLY:
           retryParsed = { optimizedText: retryContent, suggestions: [] };
         }
 
+        await billOptimize(retryParsed);
         return res.json(retryParsed);
       }
     }
 
     if (sectionSchema) parsed.sectionSchema = sectionSchema;
+    await billOptimize(parsed);
     return res.json(parsed);
   } catch (err) {
     console.error("🔥 Optimize route failed:", err);
@@ -1422,10 +1484,22 @@ app.use("/uploads", (_req, res, next) => {
    routes, but as a filesystem read behind an auth check, never over HTTP.
 
    404 rather than 403: whether a given file exists is not something an
-   unauthenticated caller should be able to learn either. */
+   unauthenticated caller should be able to learn either.
+
+   Compared DECODED and lowercased. express.static decodes the path after this
+   runs, so /uploads/%73ervice-work/… sailed past a raw comparison and was
+   served; on a case-insensitive disk /uploads/Service-Work/… did the same. A
+   path that will not decode is refused outright rather than guessed at. */
+const PRIVATE_UPLOAD_PREFIXES_LC = PRIVATE_UPLOAD_PREFIXES.map((p) => p.toLowerCase());
 app.use("/uploads", (req, res, next) => {
-  const first = req.path.split("/").filter(Boolean)[0] || "";
-  if (PRIVATE_UPLOAD_PREFIXES.includes(first)) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(req.path);
+  } catch {
+    return res.status(404).json({ success: false, error: "not_found" });
+  }
+  const first = (decoded.split(/[\\/]/).filter(Boolean)[0] || "").toLowerCase();
+  if (PRIVATE_UPLOAD_PREFIXES_LC.includes(first)) {
     return res.status(404).json({ success: false, error: "not_found" });
   }
   return next();
@@ -2606,6 +2680,14 @@ async function canJoinAdminConversation(socket, conversationId) {
   }
 }
 
+/* Message prefixes that only server routes may write — see "send-message". */
+const SERVER_ONLY_CARD_PREFIXES = [
+  "ESCROW_RELEASED::",
+  "HIRE_ACCEPTED::",
+  "WORK_SUBMITTED::",
+  "SERVICE_WORK_SUBMITTED::",
+];
+
 io.on("connection", (socket) => {
 
   /* Server-resolved, from the verified handshake above. Never from a payload. */
@@ -2721,6 +2803,16 @@ io.on("connection", (socket) => {
     try {
       if (!conversationId || !userId || typeof text !== "string" || !text.trim()) return;
       if (!(await canJoinConversation(socket, conversationId, { write: true }))) return;
+
+      /* Cards only the server writes. ChatPage renders these prefixes as system
+         cards ("Payment released", "Work submitted" with a download link), so a
+         participant who typed one could fake a release to get source files, or
+         a delivery whose link goes anywhere. The routes that create them write
+         Message rows directly and never come through this handler. */
+      if (SERVER_ONLY_CARD_PREFIXES.some((p) => text.trimStart().startsWith(p))) {
+        socket.emit("message-rejected", { clientId: clientId || null, error: "reserved_prefix" });
+        return;
+      }
 
       const senderId = userId;
 

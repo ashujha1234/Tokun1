@@ -240,13 +240,8 @@ const { PLANS } = require("../config/plans");
 
 const { ensureMonthlyQuota, spendMonthlyTokens } = require("../utils/quota");
 
-const {
-  spendTokensForIndividual,
-  spendTokensForTeamMember,
-  spendTokensForOrgOwner,
-  assertCanSpend,
-  SPEND_ERRORS,
-} = require("../service/spend");
+const User = require("../models/User");
+const { assertCanSpend, SPEND_ERRORS } = require("../service/spend");
 
 // Turns a spend error into the response the client can act on. Anything not in
 // the table is a genuine bug, so it stays a 500 rather than being dressed up as
@@ -360,18 +355,17 @@ router.post("/", requireAuth, async (req, res) => {
     }
       */
 
- let resuser=null;
-     // 🔹 Spend tokens based on user type (IND vs TM vs ORG owner)
+    /* Records only — the charge happens in POST /api/optimize, from the model's
+       own usage figure, at the moment the optimisation is produced. Charging
+       here as well billed every run twice; charging ONLY here let anyone get
+       the optimisation and never make this call. The fresh user is returned so
+       the client's quota display still reflects that charge. */
     if (req.user.userType === "IND") {
-        await enforcePromptOptimizerHistoryLimit(req.user);
-
-       resuser=  await spendTokensForIndividual(req.user._id, amount, "prompt-optimizer");
-    } else if (req.user.userType === "TM") {
-        resuser=await spendTokensForTeamMember(req.user._id, amount, "prompt-optimizer");
-    } else if (req.user.userType === "ORG" && req.user.role === "Owner") {
-      // Count owner’s own usage like an individual quota
-    resuser=await spendTokensForOrgOwner(req.user._id, amount, "prompt-optimizer");
-    } else {
+      await enforcePromptOptimizerHistoryLimit(req.user);
+    } else if (
+      req.user.userType !== "TM" &&
+      !(req.user.userType === "ORG" && req.user.role === "Owner")
+    ) {
       return res.status(403).json({
         success: false,
         error: "invalid_user_type",
@@ -387,7 +381,8 @@ router.post("/", requireAuth, async (req, res) => {
       createdBy: req.user._id,
     });
 
-    res.json({ success: true, optimizedPrompt ,user:resuser.user});
+    const user = await User.findById(req.user._id);
+    res.json({ success: true, optimizedPrompt, user });
   } catch (err) {
 
     // Quota, subscription and account-type failures are all expected outcomes

@@ -918,6 +918,8 @@ function requireAdmin(req, res, next) {
  * the deleted-sellers gate below rejected admins too while every seller's
  * email address went out to anonymous callers.
  */
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 router.get("/", optionalAdmin, async (req, res) => {
   try {
     const rawLimit = req.query.limit;
@@ -929,8 +931,21 @@ router.get("/", optionalAdmin, async (req, res) => {
       return res.status(403).json({ success: false, error: "forbidden" });
     }
 
-    const limit =
-      rawLimit === undefined ? 10 : Math.max(parseInt(rawLimit, 10), 0);
+    /* `limit=0` means "everything, unpaginated" — the full-collection pass
+       described below. The admin console relies on it (Dashboard.tsx), so it
+       stays for admins. For anyone else it was a one-request scrape of the
+       whole directory, so the public gets a capped page size: 0, garbage or
+       anything over PUBLIC_MAX_LIMIT is clamped, and the client pages
+       (lib/discoverApi.ts browseSellers). */
+    const PUBLIC_MAX_LIMIT = 100;
+    const parsedLimit = parseInt(rawLimit, 10);
+    let limit =
+      rawLimit === undefined || !Number.isFinite(parsedLimit) || parsedLimit < 0
+        ? 10
+        : parsedLimit;
+    if (!req.isAdmin) {
+      limit = limit === 0 ? PUBLIC_MAX_LIMIT : Math.min(limit, PUBLIC_MAX_LIMIT);
+    }
 
     // A "seller" is a user who has actually uploaded at least one (non-deleted)
     // prompt — without this, every registered user (buyers included) showed up
@@ -951,8 +966,10 @@ router.get("/", optionalAdmin, async (req, res) => {
       ...(search
         ? {
             $or: [
-              { name: { $regex: search, $options: "i" } },
-              ...(req.isAdmin ? [{ email: { $regex: search, $options: "i" } }] : []),
+              // Escaped: raw user input in $regex is a ReDoS / match-everything
+              // lever on an unauthenticated route.
+              { name: { $regex: escapeRegex(search), $options: "i" } },
+              ...(req.isAdmin ? [{ email: { $regex: escapeRegex(search), $options: "i" } }] : []),
             ],
           }
         : {}),
@@ -1164,8 +1181,9 @@ router.get("/", optionalAdmin, async (req, res) => {
         deletedAt: s.deletedAt || null,
 
         // For the "Plan" column — userType lets the UI show Enterprise for
-        // org owners/team members (whose `plan` field is null).
-        plan: s.plan ?? null,
+        // org owners/team members (whose `plan` field is null). `plan` is a
+        // billing detail, so admin-only like `email`.
+        ...(req.isAdmin ? { plan: s.plan ?? null } : {}),
         userType: s.userType || "IND",
 
         // Pending approval = seller has uploaded prompts but hasn't finished
@@ -1176,15 +1194,22 @@ router.get("/", optionalAdmin, async (req, res) => {
         totalProducts: uploadedMap.get(id) || 0,
         totalUploadedPrompts: uploadedMap.get(id) || 0,
 
-        // ✅ Seller sales stats
+        // ✅ Seller sales stats. The sales COUNT is public (it is the social
+        // proof on a directory card); the money behind it is not.
         soldProducts: sales.soldProducts,
         totalSoldPrompts: sales.soldProducts,
-        totalEarnings: sales.totalEarnings,
-        volume: sales.totalEarnings,
 
-        // ✅ Buyer stats
-        buyProducts: buys.buyProducts,
-        totalSpent: buys.totalSpent,
+        /* Admin-only: what a seller earns and what they spend, and how much
+           they buy, are their private business — the admin console's seller
+           table is the only reader (Dashboard.tsx, sent with an admin token). */
+        ...(req.isAdmin
+          ? {
+              totalEarnings: sales.totalEarnings,
+              volume: sales.totalEarnings,
+              buyProducts: buys.buyProducts,
+              totalSpent: buys.totalSpent,
+            }
+          : {}),
       };
     });
 

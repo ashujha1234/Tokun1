@@ -516,8 +516,19 @@ router.post("/:orderKind/:orderId/respond", requireAuth, async (req, res) => {
 
     // Only blobName-bearing descriptors survive, so a seller can't pass an
     // arbitrary URL off as uploaded media.
+    // And only blobs this seller uploaded via POST /media/upload
+    // (progress/<uploaderId>/…). Any other blobName — e.g. the escrowed final
+    // deliverable — would get an un-watermarked SAS minted by the download route.
+    const ownPrefix = `progress/${req.user._id}/`;
     const media = (Array.isArray(req.body?.media) ? req.body.media : [])
-      .filter((m) => m && m.blobName)
+      .filter(
+        (m) =>
+          m &&
+          typeof m.blobName === "string" &&
+          m.blobName.startsWith(ownPrefix) &&
+          !m.blobName.includes("..") &&
+          !m.blobName.includes("\\")
+      )
       .slice(0, REVIEW_MAX_MEDIA)
       .map((m) => ({
         url: String(m.url || ""),

@@ -14,6 +14,10 @@ const { reverseTransfer } = require("../utils/routePayouts");
 const { alertEscrowTransferMissing } = require("./adminAlertEmail.service");
 const { logActivity, SYSTEM_ACTOR } = require("../utils/activityLogger");
 
+// Statuses an order may be released from — never DISPUTED or a terminal
+// state. See the matching note in escrowRelease.service.js.
+const RELEASABLE_STATUSES = ["FUNDED", "IN_PROGRESS", "WORK_SUBMITTED", "REVISION_REQUESTED"];
+
 class ServiceEscrowAlreadyReleasedError extends Error {
   constructor() {
     super("service_escrow_already_released_or_not_eligible");
@@ -44,8 +48,14 @@ async function releaseServiceEscrowToSeller(orderId, releasedBy, actor = null) {
   }
 
   // new:false: the pre-claim status is what a failed release restores.
+  // Auto releases only what the cron selects (WORK_SUBMITTED); see
+  // escrowRelease.service.js.
   const order = await ServiceOrder.findOneAndUpdate(
-    { _id: orderId, fundsStatus: "HELD_BY_TOKUN" },
+    {
+      _id: orderId,
+      fundsStatus: "HELD_BY_TOKUN",
+      status: isAuto ? "WORK_SUBMITTED" : { $in: RELEASABLE_STATUSES },
+    },
     { $set: claimUpdate },
     { new: false }
   );
@@ -55,6 +65,10 @@ async function releaseServiceEscrowToSeller(orderId, releasedBy, actor = null) {
   }
   const priorStatus = order.status;
   Object.assign(order, claimUpdate);
+
+  // Once Razorpay has released the hold the catch must not revert — see
+  // escrowRelease.service.js.
+  let transferReleased = false;
 
   try {
     // The money is held by Razorpay as an on_hold transfer, so "release" means
@@ -81,10 +95,12 @@ async function releaseServiceEscrowToSeller(orderId, releasedBy, actor = null) {
        escrowRelease.service.js. The hold carries the whole payment now so
        that a dispute can pay the seller all of it; on a clean completion
        Tokun's cut has to be reversed back out before the rest is released.
-       0 on bookings funded before that change, where it was never held. */
+       0 on bookings funded before that change, where it was never held.
+       Everything above sellerAmount, GST on the fees included. */
     const held = Number(order.routeHeldAmount || 0);
-    const commission = Number(order.platformFee || 0) + Number(order.clientFee || 0);
-    const toReverse = +Math.min(commission, Math.max(0, held - Number(order.sellerAmount || 0))).toFixed(2);
+    const toReverse = held > 0
+      ? +Math.max(0, held - Number(order.sellerAmount || 0)).toFixed(2)
+      : 0;
 
     // Once only — a failed release is retried by the cron. See escrowRelease.service.js.
     if (toReverse > 0 && !order.commissionReversedAt) {
@@ -93,6 +109,7 @@ async function releaseServiceEscrowToSeller(orderId, releasedBy, actor = null) {
     }
 
     await releaseTransfer(order.routeTransferId);
+    transferReleased = true;
     await ServiceOrder.updateOne(
       { _id: order._id },
       { $set: { routeTransferStatus: "released", transferReleasedAt: now, routeTransferError: "" } }
@@ -135,7 +152,7 @@ async function releaseServiceEscrowToSeller(orderId, releasedBy, actor = null) {
       actor: actor || SYSTEM_ACTOR,
       target: { id: order._id, type: "ServiceOrder", name: order.serviceTitle },
       amount: Number(order.sellerAmount || 0),
-      before: { fundsStatus: "HELD_BY_TOKUN", status: "WORK_SUBMITTED" },
+      before: { fundsStatus: "HELD_BY_TOKUN", status: priorStatus },
       after: { fundsStatus: order.fundsStatus, status: order.status },
       meta: {
         releasedBy,
@@ -150,6 +167,19 @@ async function releaseServiceEscrowToSeller(orderId, releasedBy, actor = null) {
 
     return { order, wallet: null };
   } catch (err) {
+    if (transferReleased) {
+      // Money already moved; only bookkeeping failed. Keep the release.
+      console.error(
+        `serviceEscrowRelease: post-release step failed for service order ${order._id} (release stands):`,
+        err
+      );
+      await ServiceOrder.updateOne(
+        { _id: order._id },
+        { $set: { routeTransferError: String(err?.message || "post_release_failed").slice(0, 500) } }
+      ).catch(() => {});
+      return { order, wallet: null };
+    }
+
     // The release itself failed after we already claimed the order — revert the
     // claim so it's retryable instead of leaving it stuck "released" with no
     // money ever having moved.

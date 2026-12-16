@@ -5504,7 +5504,10 @@ function ServiceWorkSubmittedCard({
                             buyer copies it out of the chat anyway. */}
                         {isLink ? (
                           <a
-                            href={d.url}
+                            /* http(s) only: React does not block a
+                               javascript: href, and this URL is typed by the
+                               other party. */
+                            href={/^https?:\/\//i.test(String(d.url || "")) ? d.url : undefined}
                             target="_blank"
                             rel="noopener noreferrer"
                             title="Open link"

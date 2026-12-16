@@ -4722,13 +4722,19 @@ class LLMService {
 
   private async optimizeWithOpenAI(text: string, _targetTokens: number): Promise<OptimizeResponse> {
     const model = (this.config.model || "gpt-4o-mini").trim();
+    // Signed in: /api/optimize charges the run to this account.
+    const token = getToken();
     const res = await fetch(`${API_BASE}/api/optimize`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      credentials: "include",
       body: JSON.stringify({ text, model, temperature: 0.3, mode: "optimize" }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data?.error || `Backend error (${res.status})`);
+    if (!res.ok) throw new Error(data?.message || data?.error || `Backend error (${res.status})`);
     const optimizedText = data?.optimizedText || "";
     if (!optimizedText.trim()) throw new Error("Model returned empty content");
     const optimizedCount = await this.countTokens(optimizedText);
@@ -4757,13 +4763,18 @@ class LLMService {
     }
 
     try {
+      const token = getToken();
       const res = await fetch(`${API_BASE}/api/optimize`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        credentials: "include",
         body: JSON.stringify(body),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || `Backend error (${res.status})`);
+      if (!res.ok) throw new Error(data?.message || data?.error || `Backend error (${res.status})`);
       const optimizedText = data?.optimizedText || "";
       if (!optimizedText.trim()) {
         console.warn("\u26a0\ufe0f Empty optimizedText from backend:", data);

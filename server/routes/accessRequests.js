@@ -682,8 +682,20 @@ router.post(
 
       // Only blobName-bearing descriptors survive, so a client can't pass an
       // arbitrary URL off as an uploaded file — same rule as progress media.
+      /* And only blobs the caller uploaded themselves (POST /assets/upload names
+         them access/<uploaderId>/…). Any other blobName — an escrowed
+         deliverable's, another user's file — would get a SAS minted for it by
+         the attachment download route, bypassing the escrow watermark. */
+      const ownPrefix = `access/${req.user._id}/`;
       const attachments = (Array.isArray(req.body?.attachments) ? req.body.attachments : [])
-        .filter((a) => a && a.blobName)
+        .filter(
+          (a) =>
+            a &&
+            typeof a.blobName === "string" &&
+            a.blobName.startsWith(ownPrefix) &&
+            !a.blobName.includes("..") &&
+            !a.blobName.includes("\\")
+        )
         .slice(0, MAX_ATTACHMENTS_PER_ITEM)
         .map((a) => ({
           url: String(a.url || ""),
