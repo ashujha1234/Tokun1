@@ -268,6 +268,90 @@ deletedAt: { type: Date, default: null },
    all. requireAuth reads a missing claim as 0, which matches this default —
    so deploying it does not sign out everybody who is currently logged in. */
 tokenVersion: { type: Number, default: 0 },
+
+/* ── Age, and accounts run by a guardian ─────────────────────────────────────
+ *
+ * The rules these fields carry are written out for users in two places that
+ * must agree with each other and with this code: PrivacyPolicyPage section 3
+ * and TermsPage section 2. Change one, change all three.
+ *
+ * Deliberately NOT collected at signup. Browsing and the free AI tools involve
+ * no contract, so the question is asked at the first point where money could
+ * follow — activating a Super Creator profile, or listing a product — and
+ * nowhere else. See utils/ageGate.js, which is the only thing that reads these.
+ *
+ * EVERY field here is optional with a null/false default, and that is load-
+ * bearing: hundreds of accounts already exist without any of it. An account
+ * with dob === null is NOT blocked, it is simply "not asked yet" — ageGate
+ * decides what to do about that, and it is the only place that decision lives.
+ */
+
+/* What the account holder told us. A declaration, not proof — idVerification
+   below is what can actually contradict it. */
+dob: { type: Date, default: null },
+
+/* Where this account stands. Null means nothing has been asked yet, which is
+   where every pre-existing account sits and is not an error state.
+     ADULT            — 18+, free to transact
+     GUARDIAN_MANAGED — adult account holder selling a 13-17 year old's work
+     RESTRICTED       — identity verification returned an under-18 document;
+                        frozen until re-verified with a guardian's document
+     BLOCKED          — under 13; the account is closed */
+accountState: {
+  type: String,
+  enum: ["ADULT", "GUARDIAN_MANAGED", "RESTRICTED", "BLOCKED", null],
+  default: null,
+  index: true,
+},
+
+/* Set once, when dob was first asked for. Kept so support can tell "answered
+   18+" apart from "was never asked", which look identical on the account
+   otherwise. */
+ageDeclaredAt: { type: Date, default: null },
+
+/* Present only on a GUARDIAN_MANAGED account. The adult is the account holder
+   and the party to every contract made from it; the minor is not a user here
+   and has no account, which is the whole point of the arrangement — a minor
+   cannot be bound by the contracts a sale creates. */
+guardian: {
+  declared: { type: Boolean, default: false },
+  guardianName: { type: String, default: null, trim: true },
+  relationship: {
+    type: String,
+    enum: ["parent", "legal_guardian", null],
+    default: null,
+  },
+  /* Acknowledgements, stored rather than merely shown, because each one is a
+     commitment the listing rules below are later enforced against. */
+  disclosureAck: { type: Boolean, default: false },
+  photoAck: { type: Boolean, default: false },
+  taxAck: { type: Boolean, default: false },
+  declaredAt: { type: Date, default: null },
+},
+
+/* Filled by whatever identity check Tokun runs (Surepass). Independent of the
+   payout KYC Razorpay performs in routes/bankAccounts.js — different provider,
+   different purpose, and neither should be made to depend on the other.
+   The raw document is never stored: a reference and the extracted fields are
+   enough to act on, and they are all PrivacyPolicy section 14 promises to be
+   able to delete on request. */
+idVerification: {
+  status: {
+    type: String,
+    enum: ["NONE", "PENDING", "VERIFIED", "REJECTED", null],
+    default: "NONE",
+  },
+  provider: { type: String, default: null },
+  referenceId: { type: String, default: null },
+  documentType: { type: String, default: null },
+  verifiedName: { type: String, default: null },
+  /* The date of birth the DOCUMENT carried. When this disagrees with `dob`
+     above, this one wins and the difference is worth an admin's attention —
+     a declared 25 against a verified 15 is not a typo. */
+  verifiedDob: { type: Date, default: null },
+  verifiedAt: { type: Date, default: null },
+  rejectReason: { type: String, default: null },
+},
   },
   { timestamps: true }
 );

@@ -48,6 +48,7 @@ const { alertIntroVideoReviewNeeded } = require("../services/adminAlertEmail.ser
 const { withCatalog } = require("../services/freelancerCatalog.service");
 const { validateIntroVideo } = require("../utils/introVideoValidation");
 const { allowlistedUserIds, isAllowlistedEmail } = require("../utils/superCreatorGate");
+const { assertAgeAllowed } = require("../utils/ageGate");
 const { tempUploadDir } = require("../utils/privateUploadDirs");
 const { uploadFileToBlob, blobNameFor, deleteBlob } = require("../utils/blobStorage");
 
@@ -677,6 +678,29 @@ router.put("/me", requireAuth, blockIfSuspended, withCatalog, async (req, res) =
  */
 router.post("/me/activate", requireAuth, blockIfSuspended, async (req, res) => {
   try {
+    /* One of the two places a date of birth is asked for (the other is listing
+       a product). Going live as a Super Creator is the point this account
+       becomes hireable, and being hireable means being able to enter into the
+       contracts a booking creates — so it is the first moment the age rule has
+       anything to bite on. See utils/ageGate.js.
+
+       An account that has never been asked comes back 428 with
+       `age_not_declared`, NOT an error: the client collects a date of birth and
+       retries. Accounts that were already ACTIVE before this shipped are
+       untouched — they only meet this on their next activate call, and
+       re-activating an already-live profile is a no-op below anyway. */
+    const ageGate = await assertAgeAllowed(req.user._id, {
+      requireIdVerification: true,
+    });
+    if (!ageGate.ok) {
+      return res.status(ageGate.status).json({
+        success: false,
+        error: ageGate.error,
+        message: ageGate.message,
+        accountState: ageGate.state,
+      });
+    }
+
     const profile = await FreelancerProfile.findOne({ userId: req.user._id }).populate(
       "specializations",
       "name slug group"

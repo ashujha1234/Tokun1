@@ -480,6 +480,8 @@ import { ShoppingCart, Clock, Info, Lock } from "lucide-react";
 import PurchaseConfirmModal from "@/components/PurchaseConfirmModal";
 import { releaseCheckoutHold } from "@/lib/referral";
 import { currentAsNext } from "@/lib/nextPath";
+import AgeGateModal from "@/components/AgeGateModal";
+import { getAgeStatus, type AgeGateReason } from "@/lib/ageGateApi";
 import { ensureRazorpayOrToast } from "@/lib/razorpayCheckout";
 import { useCart } from "@/contexts/CartContext";
 import SellPromptModal from "@/components/SellPromptModal";
@@ -2777,6 +2779,36 @@ const [apiCategories, setApiCategories] = useState<{ _id?: string; name: string;
   const browseRef = useRef<HTMLDivElement>(null);
   const [sellOpen, setSellOpen] = useState(false);
   const [sellerFormOpen, setSellerFormOpen] = useState(false);
+  /* The age form, and why it was opened. `ageGateReason` is passed through so
+     an account that already has a date of birth on file but never finished the
+     guardian declaration opens straight onto that step. */
+  const [ageGateOpen, setAgeGateOpen] = useState(false);
+  const [ageGateReason, setAgeGateReason] = useState<AgeGateReason | null>(null);
+  const [ageGateMessage, setAgeGateMessage] = useState<string | null>(null);
+
+  /* "Start Selling", once we know who is asking.
+
+     The age check runs before the payout form rather than inside it: the payout
+     form is long, and sending someone through it only to refuse them at the end
+     over a question we could have asked first is the worst order to do this in.
+
+     A failure to reach /api/age/status does NOT block the flow. The server
+     gates the real actions — activating a Super Creator profile and listing a
+     product both call assertAgeAllowed — so this request is a courtesy that
+     puts the form in front of the right people early, not the enforcement. If
+     it is down, the old behaviour is the safe fallback. */
+  const openSellFlow = async () => {
+    const status = await getAgeStatus(token);
+
+    if (status.ok && !status.data.allowed) {
+      setAgeGateReason(status.data.reason);
+      setAgeGateMessage(status.data.message);
+      setAgeGateOpen(true);
+      return;
+    }
+
+    setSellerFormOpen(true);
+  };
   // top-level state (near other state)
 const [saveForPromptId, setSaveForPromptId] = useState<string | null>(null);
 const [saveForPrompt, setSaveForPrompt] = useState<Prompt | null>(null);
@@ -4272,7 +4304,7 @@ const savePromptToCollections = async ({
                 toast(TEAM_MEMBER_SELL_TOAST);
                 return;
               }
-              setSellerFormOpen(true);
+              void openSellFlow();
             }}
             onHire={() => navigate("/find-creators")}
           />
@@ -4465,6 +4497,25 @@ const savePromptToCollections = async ({
         onOpenChange={setSellOpen}
         onPromptSubmitted={() => {}}
       />
+
+      {token && (
+        <AgeGateModal
+          open={ageGateOpen}
+          onClose={() => setAgeGateOpen(false)}
+          token={token}
+          reason={ageGateReason}
+          message={ageGateMessage}
+          /* Back through the same check rather than straight on to the payout
+             form. Clearing one step does not mean the account is clear: a date
+             of birth can be followed by a guardian declaration, and that by an
+             identity check. Re-asking is what walks those in order; jumping to
+             the payout form here would skip whatever is still owed. */
+          onPassed={() => {
+            setAgeGateOpen(false);
+            void openSellFlow();
+          }}
+        />
+      )}
 
       {token && (
         <SellerLinkedAccountForm

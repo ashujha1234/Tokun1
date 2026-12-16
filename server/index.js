@@ -525,6 +525,7 @@ const { updateSubscriptionStatuses } = require("./utils/jobs/subscriptionStatusC
 // Routes
 const authRoutes = require("./routes/authRoutes");
 const quotaRoutes = require("./routes/quotaRoute");
+const ageGateRoutes = require("./routes/ageGateRoutes");
 const smartgenRoutes = require("./routes/smartgenRoutes");
 const savedCollectionRoutes = require("./routes/savedCollectionRoutes");
 const categoryRoutes = require("./routes/categoryRoutes");
@@ -1441,6 +1442,7 @@ app.use(passport.initialize());
 app.use("/api/auth", authRoutes);
 app.use("/api/org/members", orgMembers);
 app.use("/api/quota", quotaRoutes);
+app.use("/api/age", ageGateRoutes);
 
 /* ===============================
    SMARTGEN STREAM (SSE)

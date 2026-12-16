@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, BadgeCheck, ChevronLeft, Loader2, X } from "lucide-react";
+import AgeGateModal from "@/components/AgeGateModal";
+import { isAgeGateReason, type AgeGateReason } from "@/lib/ageGateApi";
 import {
   ABOUT_MAX,
   ABOUT_MIN,
@@ -271,6 +273,12 @@ export default function BecomeFreelancerWizard({
   const [activating, setActivating] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [serverErrors, setServerErrors] = useState<string[]>([]);
+  /* The age form, opened when activation comes back refused on age rather than
+     on a missing profile field. Kept apart from `banner` because this one has a
+     form behind it — the banner is for things the wizard itself can explain. */
+  const [ageGateOpen, setAgeGateOpen] = useState(false);
+  const [ageGateReason, setAgeGateReason] = useState<AgeGateReason | null>(null);
+  const [ageGateMessage, setAgeGateMessage] = useState<string | null>(null);
   // Errors stay hidden until Continue is pressed, so a half-typed field isn't
   // scolded while it's being typed into.
   const [showErrors, setShowErrors] = useState(false);
@@ -470,6 +478,14 @@ export default function BecomeFreelancerWizard({
     setActivating(false);
 
     if (!res.ok) {
+      /* Age is the one refusal here the person can clear on the spot, so it
+         opens the form instead of printing a banner they cannot act on. */
+      if (isAgeGateReason(res.error)) {
+        setAgeGateReason(res.error as AgeGateReason);
+        setAgeGateMessage(res.message || null);
+        setAgeGateOpen(true);
+        return;
+      }
       setBanner(res.message);
       setServerErrors(res.errors || []);
       return;
@@ -844,6 +860,25 @@ export default function BecomeFreelancerWizard({
      Mounting into <body> puts the overlay outside every one of those ancestors,
      so it can't be re-anchored or clipped by a header, a card with a transform,
      or anything else a future caller happens to sit inside. */
+  /* Rendered ahead of the wizard, and outside it, so it sits over the top: both
+     are z-[9999] overlays, and the later sibling is the one that wins. */
+  if (ageGateOpen) {
+    return createPortal(
+      <AgeGateModal
+        open
+        onClose={() => setAgeGateOpen(false)}
+        token={token}
+        reason={ageGateReason}
+        message={ageGateMessage}
+        onPassed={() => {
+          setAgeGateOpen(false);
+          void handleActivate();
+        }}
+      />,
+      document.body
+    );
+  }
+
   return createPortal(
     <div className="fixed inset-0 z-[9999] bg-black/70 backdrop-blur-sm overflow-hidden">
       <div className="h-full w-full flex items-center justify-center p-0 sm:p-4">

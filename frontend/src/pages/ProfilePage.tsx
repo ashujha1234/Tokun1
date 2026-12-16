@@ -2812,6 +2812,8 @@ import {
   type PublicFreelancerProfile,
   type SpecializationGroup,
 } from "@/lib/freelancerApi";
+import AgeGateModal from "@/components/AgeGateModal";
+import { isAgeGateReason, type AgeGateReason } from "@/lib/ageGateApi";
 import FreelancerProfileBody, {
   FreelancerFactsCard,
   ProfileStrengthCard,
@@ -3024,6 +3026,12 @@ const [freelancerEligible, setFreelancerEligible] = useState(true);
 const [editorSection, setEditorSection] = useState<EditableSection | null>(null);
 const [specGroups, setSpecGroups] = useState<SpecializationGroup[]>([]);
 const [publishing, setPublishing] = useState(false);
+/* The age form, opened when activating a profile comes back refused on age.
+   `ageGateReason` is carried through so an account that already declared a date
+   of birth but never finished the guardian declaration opens on that step. */
+const [ageGateOpen, setAgeGateOpen] = useState(false);
+const [ageGateReason, setAgeGateReason] = useState<AgeGateReason | null>(null);
+const [ageGateMessage, setAgeGateMessage] = useState<string | null>(null);
 const [wizardOpen, setWizardOpen] = useState(false);
 // Set when the "Upload a profile photo" checklist row is clicked: the avatar
 // control is in the header, so that row rings it instead of opening a dialog.
@@ -3092,6 +3100,15 @@ const publishFreelancerProfile = async () => {
   setPublishing(false);
 
   if (!res.ok) {
+    /* The age gate refuses with something the person can act on, so it gets the
+       form rather than a toast. Without this branch the server's "tell us your
+       date of birth" arrives as a notice with nowhere to enter one. */
+    if (isAgeGateReason(res.error)) {
+      setAgeGateReason(res.error as AgeGateReason);
+      setAgeGateMessage(res.message || null);
+      setAgeGateOpen(true);
+      return;
+    }
     toast({
       title: res.message || "Couldn't publish your profile",
       description: res.errors?.length ? res.errors.join(" ") : undefined,
@@ -5414,6 +5431,23 @@ const sendMessage = () => {
             prev ? { ...prev, introVideo, strength: strength || prev.strength } : prev
           )
         }
+      />
+    )}
+
+    {isOwnProfile && token && (
+      <AgeGateModal
+        open={ageGateOpen}
+        onClose={() => setAgeGateOpen(false)}
+        token={token}
+        reason={ageGateReason}
+        message={ageGateMessage}
+        /* Straight back into the action that was refused, so the person is not
+           left to find the Publish button again after filling in a form they
+           were sent to involuntarily. */
+        onPassed={() => {
+          setAgeGateOpen(false);
+          void publishFreelancerProfile();
+        }}
       />
     )}
 

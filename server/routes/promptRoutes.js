@@ -662,6 +662,7 @@ const SharedPrompt = require("../models/SharedPrompt");
 // what this runs on in production even though macOS forgives it.
 const Organization = require("../models/organization");
 const { requireAuth, blockIfSuspended } = require("../utils/auth");
+const { assertAgeAllowed } = require("../utils/ageGate");
 const { config: configCache } = require("../utils/cache");
 const { logActivity } = require("../utils/activityLogger");
 
@@ -963,6 +964,30 @@ router.post(
   ]),
   async (req, res) => {
     try {
+      /* The second of the two places a date of birth is asked for (the other is
+         activating a Super Creator profile). Listing a product is an offer to
+         sell, and a sale is a contract — which a minor cannot be bound by.
+
+         Gated for FREE listings too, deliberately. Restricting this to paid
+         ones would mean the price field decides whether the rule applies, and
+         every route that can later change a price becomes a second gate to find
+         and guard. Miss one and the rule has a hole; this way it has none.
+
+         Accounts that have never been asked come back 428 with
+         `age_not_declared` and the client collects a date of birth. Products
+         already listed are untouched. */
+      const ageGate = await assertAgeAllowed(req.user._id, {
+        requireIdVerification: true,
+      });
+      if (!ageGate.ok) {
+        return res.status(ageGate.status).json({
+          success: false,
+          error: ageGate.error,
+          message: ageGate.message,
+          accountState: ageGate.state,
+        });
+      }
+
       const {
         title,
         description,
