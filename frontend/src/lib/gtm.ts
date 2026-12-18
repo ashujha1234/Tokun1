@@ -65,6 +65,8 @@ export function pushGtmPurchase(p: {
       currency: "INR",
       items: [
         {
+          // e.g. "subscription_pro", "prompt" — a stable id GA4 can group by.
+          item_id: p.planName ? `${p.itemCategory}_${p.planName}` : p.itemCategory,
           item_name: p.itemName,
           item_category: p.itemCategory,
           price: value,

@@ -831,6 +831,7 @@ import { toast } from "@/components/ui/use-toast";
 import { ChevronLeft } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import BackLink from "@/components/ui/BackLink";
+import { pushGtmEvent } from "@/lib/gtm";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
@@ -1018,6 +1019,10 @@ const [devOtp, setDevOtp] = useState<string | null>(null);
          hour with no way to renew it. */
       persistAuth({ user: mergedUser, token: json.token, refreshToken: json.refreshToken });
       console.log("[LOGIN/VERIFY] persistAuth called with merged user & token.");
+
+      // GTM "login" — only here, after the server accepted the OTP and the
+      // session is stored. Never on the button press or a failed attempt.
+      pushGtmEvent("login", { method: "email_otp", user_type: mergedUser?.userType || undefined });
       console.groupEnd();
 
       setTimeout(() => {
