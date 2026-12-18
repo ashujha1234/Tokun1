@@ -294,6 +294,17 @@ router.post("/:dealId/release", async (req, res) => {
       });
     }
 
+    /* The release service only claims deals in these states (DISPUTED and the
+       terminal ones go through Disputes/settle). Said here so the admin gets
+       the real reason rather than the service's "already released". */
+    if (!["FUNDED", "IN_PROGRESS", "WORK_SUBMITTED", "REVISION_REQUESTED"].includes(deal.status)) {
+      return res.status(409).json({
+        success: false,
+        error: "not_releasable",
+        message: `This deal is ${deal.status}. Settle it from Disputes instead.`,
+      });
+    }
+
     // ── Atomically claim + credit freelancer wallet + record commission ────
     // (shared with the client approve-work route and the auto-release cron,
     // so the same deal can never be credited twice)
